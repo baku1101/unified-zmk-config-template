@@ -546,7 +546,17 @@
      return 0;
 --- a/app/src/behaviors/behavior_hold_tap.c
 +++ b/app/src/behaviors/behavior_hold_tap.c
-@@ -88,6 +88,7 @@
+@@ -13,6 +13,9 @@
+ #include <zephyr/logging/log.h>
+ #include <zmk/behavior.h>
+ #include <zmk/matrix.h>
++#if defined(SOSHO_SHADOW)
++#include "sosho_watch.h"
++#endif
+ #include <zmk/endpoints.h>
+ #include <zmk/event_manager.h>
+ #include <zmk/events/position_state_changed.h>
+@@ -88,6 +91,7 @@
      const struct behavior_hold_tap_config *config;
      struct k_work_delayable work;
      bool work_is_cancelled;
@@ -554,7 +564,7 @@
  
      // initialized to -1, which is to be interpreted as "no other key has been pressed yet"
      int32_t position_of_first_other_key_pressed;
-@@ -270,6 +271,7 @@
+@@ -270,6 +274,7 @@
          active_hold_taps[i].param_hold = param_hold;
          active_hold_taps[i].param_tap = param_tap;
          active_hold_taps[i].timestamp = event->timestamp;
@@ -562,7 +572,7 @@
          active_hold_taps[i].position_of_first_other_key_pressed = -1;
          return &active_hold_taps[i];
      }
-@@ -576,6 +578,43 @@
+@@ -576,6 +581,43 @@
      release_captured_events();
  }
  
@@ -606,7 +616,7 @@
  static void decide_retro_tap(struct active_hold_tap *hold_tap) {
      if (!hold_tap->config->retro_tap) {
          return;
-@@ -610,6 +649,15 @@
+@@ -610,6 +652,15 @@
      const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
      const struct behavior_hold_tap_config *cfg = dev->config;
  
@@ -622,7 +632,7 @@
      if (undecided_hold_tap != NULL) {
          LOG_DBG("ERROR another hold-tap behavior is undecided.");
          // if this happens, make sure the behavior events occur AFTER other position events.
-@@ -653,7 +701,8 @@
+@@ -653,13 +704,34 @@
      // If these events were queued, the timer event may be queued too late or not at all.
      // We insert a timer event before the TH_KEY_UP event to verify.
      int work_cancel_result = k_work_cancel_delayable(&hold_tap->work);
@@ -632,7 +642,33 @@
          decide_hold_tap(hold_tap, HT_TIMER_EVENT);
      }
  
-@@ -766,8 +815,8 @@
+     decide_hold_tap(hold_tap, HT_KEY_UP);
+     decide_retro_tap(hold_tap);
+     release_binding(hold_tap);
++#if defined(SOSHO_SHADOW)
++    bool layer = false, modifier = false, thumbs = false;
++#if DT_NODE_EXISTS(DT_NODELABEL(lt))
++    layer = hold_tap->config == DEVICE_DT_GET(DT_NODELABEL(lt))->config;
++#endif
++#if DT_NODE_EXISTS(DT_NODELABEL(mt))
++    modifier = hold_tap->config == DEVICE_DT_GET(DT_NODELABEL(mt))->config;
++#endif
++#if DT_NODE_EXISTS(DT_NODELABEL(sosho_num))
++    if (hold_tap->config == DEVICE_DT_GET(DT_NODELABEL(sosho_num))->config) {
++        layer = true;
++        thumbs = hold_tap->position_of_first_other_key_pressed == 41 &&
++                 hold_tap->param_tap == SPACE && (event.position == 38 || event.position == 39);
++    }
++#endif
++    sosho_decision(event.position, event.timestamp, event.timestamp - hold_tap->timestamp,
++                   hold_tap->config->tapping_term_ms, layer, modifier, thumbs,
++                   hold_tap->status != STATUS_TAP,
++                   hold_tap->status == STATUS_HOLD_INTERRUPT || hold_tap->config->retro_tap);
++#endif
+ 
+     if (hold_tap->config->hold_while_undecided && hold_tap->config->hold_while_undecided_linger) {
+         release_hold_binding(hold_tap);
+@@ -766,8 +838,8 @@
      // If these events were queued, the timer event may be queued too late or not at all.
      // We make a timer decision before the other key events are handled if the timer would
      // have run out.
@@ -643,7 +679,7 @@
          decide_hold_tap(undecided_hold_tap, HT_TIMER_EVENT);
      }
  
-@@ -790,7 +839,9 @@
+@@ -790,7 +862,9 @@
          .data = {.position = copy_raised_zmk_position_state_changed(ev)},
      };
      capture_event(&capture);
@@ -708,3 +744,33 @@ index f9033a41..2f2d2c59 100644
  /**
   * @brief Define event listener for _event_type to send given event to peripheral.
   * @param event_type name of event struct type
+
+--- a/app/src/event_manager.c
++++ b/app/src/event_manager.c
+@@ -45,7 +45,25 @@
+     return 0;
+ }
+ 
+-int zmk_event_manager_raise(zmk_event_t *event) { return zmk_event_manager_handle_from(event, 0); }
++#if defined(SOSHO_SHADOW)
++#include "sosho_watch.h"
++#include <zmk/events/position_state_changed.h>
++#include <zmk/events/keycode_state_changed.h>
++#endif
++
++int zmk_event_manager_raise(zmk_event_t *event) {
++#if defined(SOSHO_SHADOW)
++    // Only observe initial raises. Hold-tap replays via raise_at/release are ignored.
++    if (event->event == &zmk_event_zmk_position_state_changed) {
++        const struct zmk_position_state_changed *p = as_zmk_position_state_changed(event);
++        sosho_position(p->position, p->state, p->timestamp);
++    } else if (event->event == &zmk_event_zmk_keycode_state_changed) {
++        const struct zmk_keycode_state_changed *k = as_zmk_keycode_state_changed(event);
++        if (k->state && k->usage_page == 0x07 && k->keycode == 0x2a) sosho_erase(k->timestamp);
++    }
++#endif
++    return zmk_event_manager_handle_from(event, 0);
++}
+ 
+ int zmk_event_manager_raise_after(zmk_event_t *event, const struct zmk_listener *listener) {
+     uint8_t len = __event_subscriptions_end - __event_subscriptions_start;

@@ -35,6 +35,12 @@ for side in ("R_trackball", "L_trackpad"):
                             "CONFIG_BT_PERIPHERAL_PREF_", "CONFIG_ZMK_SPLIT_BLE_PREF_", "CONFIG_USB_HID_POLL_")):
             print(side, item)
     image = Path(f"firmware/sosho_{side}.uf2").read_bytes()
+    data = b"".join(image[i+32:i+288] for i in range(0, len(image), 512))
+    assert (b"sosho__shadow\x00" in data) == side.startswith("R")
+    if side.startswith("R"):
+        symbols = (build / "zephyr.elf").read_bytes()
+        for sym in ("sosho_position", "sosho_erase", "sosho_decision"):
+            assert sym.encode() + b"\x00" in symbols, sym
     assert image and len(image) % 512 == 0
     for index in range(len(image) // 512):
         off = index * 512
