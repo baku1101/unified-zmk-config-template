@@ -5,14 +5,23 @@
 #include <zephyr/sys/crc.h>
 #include <zmk/workqueue.h>
 #include <zmk/usb.h>
+#include <zmk/ble.h>
+#include <nrfx.h>
 #include <string.h>
 #include "sosho_boot.h"
 
-struct saved_boot {
+struct legacy_boot {
     uint32_t version;
     struct boot_record record;
     uint32_t crc;
 };
+struct saved_boot {
+    uint32_t version;
+    struct boot_record record;
+    struct wake_sample samples[WAKE_DEPTH];
+    uint32_t crc;
+};
+BUILD_ASSERT(sizeof(struct wake_sample) == 16);
 BUILD_ASSERT(sizeof(struct saved_boot) <= SETTINGS_MAX_VAL_LEN);
 static struct saved_boot history[BOOT_SLOTS];
 static const char *const paths[BOOT_SLOTS] = {
@@ -27,8 +36,19 @@ static struct k_spinlock lock;
 static atomic_t finished;
 static uint32_t save_status; // 0 observing, 1 saved, 2 save failed, 3 settings unavailable, 4 saving
 static uint32_t previous;
+static bool from_off;
+static unsigned initial_profile;
 
-// RAM only. No setting names, addresses or key values. Keep the flash record unchanged.
+// OFF is sticky until acknowledged. Consume just that bit, before other
+// reset-reason readers run. Neither bootloader GPREGRET register is used.
+static int capture_off(void) {
+    from_off = (NRF_POWER->RESETREAS & POWER_RESETREAS_OFF_Msk) != 0;
+    if (from_off) NRF_POWER->RESETREAS = POWER_RESETREAS_OFF_Msk;
+    return 0;
+}
+SYS_INIT(capture_off, PRE_KERNEL_1, 0);
+
+// Detailed counters stay in RAM. No setting names, addresses or key values.
 // [0] load, [1:3] LED wait end / sleeps, [3:7] first left and host CCC intervals,
 // [7] completed scan count, [8:24] first four scans, [24:26] GATT entry per role.
 // [37:43] split requested, matched, key characteristic, subscription ACK, L2, first press.
@@ -97,13 +117,18 @@ static uint32_t checksum(const struct saved_boot *b) {
 }
 
 static int load_boot(const char *name, size_t len, settings_read_cb read_cb, void *arg) {
-    if (!name || name[0] < '0' || name[0] >= '0'+BOOT_SLOTS || name[1] ||
-        len != sizeof(struct saved_boot)) return 0;
+    if (!name || name[0] < '0' || name[0] >= '0'+BOOT_SLOTS || name[1]) return 0;
     unsigned slot = name[0]-'0';
-    struct saved_boot b;
-    if (read_cb(arg, &b, sizeof(b)) != sizeof(b) || b.version != 1 ||
-        checksum(&b) != b.crc || !b.record.sequence || b.record.sequence % BOOT_SLOTS != slot)
-        return 0;
+    struct saved_boot b = {0};
+    if (len == sizeof(struct legacy_boot)) {
+        struct legacy_boot old;
+        if (read_cb(arg, &old, len) != sizeof(old) || old.version != 1 ||
+            crc32_ieee((const uint8_t *)&old, offsetof(struct legacy_boot, crc)) != old.crc)
+            return 0;
+        b.record = old.record;
+    } else if (len != sizeof(b) || read_cb(arg, &b, len) != sizeof(b) ||
+               b.version != 2 || checksum(&b) != b.crc) return 0;
+    if (!b.record.sequence || b.record.sequence % BOOT_SLOTS != slot) return 0;
     k_spinlock_key_t key = k_spin_lock(&lock);
     history[slot] = b;
     if (b.record.sequence > previous) previous = b.record.sequence;
@@ -149,6 +174,7 @@ static void later(void) {
 void sosho_boot_settings(int rc) {
     sosho_boot_mark(SETTINGS_DONE);
     uint32_t usb = zmk_usb_is_powered();
+    initial_profile = zmk_ble_active_profile_index();
     k_spinlock_key_t key = k_spin_lock(&lock);
     state.r.sequence = previous + 1;
     state.r.usb = usb;
@@ -158,6 +184,7 @@ void sosho_boot_settings(int rc) {
 }
 static void finalize(struct k_work *work) {
     ARG_UNUSED(work);
+    unsigned active = zmk_ble_active_profile_index();
     k_spinlock_key_t key = k_spin_lock(&lock);
     uint32_t now = k_uptime_get_32();
     if (!boot_finished(&state, now)) {
@@ -174,15 +201,52 @@ static void finalize(struct k_work *work) {
         return;
     }
     save_status = 4;
-    struct saved_boot b = {.version=1, .record=state.r};
+    struct saved_boot b = {.version=2, .record=state.r};
+    unsigned slot = b.record.sequence % BOOT_SLOTS;
+    memcpy(b.samples + 1, history[slot].samples, (WAKE_DEPTH-1)*sizeof(b.samples[0]));
+    uint32_t l = profile[40], secure = profile[41];
+    b.samples[0] = (struct wake_sample){
+        .sequence = b.record.sequence,
+        .flags = (from_off ? WAKE_OFF : 0) | (b.record.usb ? WAKE_USB : 0) |
+                 (sosho_guard[1] == 1 ? WAKE_DIRECT : 0) |
+                 (sosho_guard[2] ? WAKE_HIT : 0) | (sosho_guard[3] ? WAKE_FALLBACK : 0) |
+                 (sosho_guard[1] > 1 ? WAKE_ERROR : 0) |
+                 (b.record.drops ? WAKE_DROP : 0) | (active != initial_profile ? WAKE_SWITCH : 0) |
+                 ((initial_profile & 15U) << 8) | (sosho_radio[2] ? WAKE_CRC : 0) |
+                 (sosho_reject[1] ? WAKE_OTHER : 0),
+        .down = wake_ms(b.record.ms[FIRST_DOWN]), .adv = wake_ms(b.record.ms[ADV_ON]),
+        .link = wake_ms(profile[36]),
+        .ready = state.host ? wake_ms(b.record.ms[HID_READY]) : UINT16_MAX,
+        .left = wake_ms(l > secure ? l : secure),
+    };
     k_spin_unlock(&lock, key);
     b.crc = checksum(&b);
-    unsigned slot = b.record.sequence % BOOT_SLOTS;
     int rc = settings_save_one(paths[slot], &b, sizeof(b));
     key = k_spin_lock(&lock);
     save_status = rc ? 2 : 1;
     if (!rc) history[slot] = b;
     k_spin_unlock(&lock, key);
+}
+
+// Page by sequence, including holes for legacy slots. The reader checks that
+// the newest saved sequence stays the same between pages.
+uint32_t sosho_wake_read(unsigned group, struct wake_sample *out) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    uint32_t newest = save_status == 1 ? state.r.sequence : previous;
+    for (unsigned i = 0; i < BOOT_SLOTS; ++i) {
+        out[i] = (struct wake_sample){0};
+        if (group >= WAKE_DEPTH || newest <= group * BOOT_SLOTS + i) continue;
+        uint32_t seq = newest - group * BOOT_SLOTS - i;
+        const struct saved_boot *b = &history[seq % BOOT_SLOTS];
+        for (unsigned j = 0; j < WAKE_DEPTH; j++) {
+            if (b->samples[j].sequence == seq) {
+                out[i] = b->samples[j];
+                break;
+            }
+        }
+    }
+    k_spin_unlock(&lock, key);
+    return newest;
 }
 
 bool sosho_boot_read(unsigned age, struct boot_record *out, uint32_t *status) {

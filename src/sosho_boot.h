@@ -7,6 +7,23 @@
 #define BOOT_MISSING UINT32_MAX
 #define BOOT_SLOTS 6
 #define BOOT_WINDOW 60000
+// One summary per saved boot. Each of the six settings carries its last ten
+// generations, so we keep a longer window with no additional flash writes.
+#define WAKE_DEPTH 10
+struct wake_sample {
+    uint32_t sequence;
+    uint16_t flags, down, adv, link, ready, left;
+};
+enum wake_flag {
+    WAKE_OFF = 1, WAKE_USB = 2, WAKE_DIRECT = 4, WAKE_HIT = 8,
+    WAKE_FALLBACK = 16, WAKE_ERROR = 32, WAKE_DROP = 64, WAKE_SWITCH = 128,
+    // bits 8..11 contain the profile number
+    WAKE_CRC = 4096, WAKE_OTHER = 8192
+};
+static inline uint16_t wake_ms(uint32_t value) {
+    return value < UINT16_MAX ? (uint16_t)value : UINT16_MAX;
+}
+uint32_t sosho_wake_read(unsigned group, struct wake_sample *out);
 enum boot_event {
     POST_START, BT_BEGIN, BT_END, MAIN_ENTER, SETTINGS_DONE,
     LED_CHECK, LED_ON_FIRST, ADV_ON, SPLIT_SCAN, FIRST_LINK, HOST_LINK,

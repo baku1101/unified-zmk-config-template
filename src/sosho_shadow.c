@@ -98,7 +98,20 @@ static bool read_shadow(const zmk_custom_CallRequest *req, pb_callback_t *res) {
     uint8_t page = req->payload.bytes[0];
     used = 0;
     word(1); // format version
-    if (page == 249 && !sys_get_le32(req->payload.bytes + 1)) {
+    if (page == 250) {
+        uint32_t part = sys_get_le32(req->payload.bytes + 1);
+        if (!part || part > WAKE_DEPTH) return false;
+        BUILD_ASSERT((5 + 4 * BOOT_SLOTS) * 4 <= sizeof(payload));
+        struct wake_sample rows[BOOT_SLOTS];
+        word(part); word(page); word(0x574101); word(sosho_wake_read(part - 1, rows));
+        for (unsigned i = 0; i < BOOT_SLOTS; i++) {
+            const struct wake_sample *r = &rows[i];
+            word(r->sequence);
+            word(r->flags | ((uint32_t)r->down << 16));
+            word(r->adv | ((uint32_t)r->link << 16));
+            word(r->ready | ((uint32_t)r->left << 16));
+        }
+    } else if (page == 249 && !sys_get_le32(req->payload.bytes + 1)) {
         BUILD_ASSERT((5 + SPLIT_WORDS) * 4 <= sizeof(payload));
         uint32_t values[SPLIT_WORDS];
         word(0); word(page); word(0x505201); word(sosho_split_read(values));
@@ -113,7 +126,7 @@ static bool read_shadow(const zmk_custom_CallRequest *req, pb_callback_t *res) {
         struct boot_record r;
         uint32_t status;
         BUILD_ASSERT((11 + BOOT_EVENT_COUNT) * 4 <= sizeof(payload));
-        word(0); word(page); word(page == 240 ? 0x425407 : 0x425401);
+        word(0); word(page); word(page == 240 ? 0x425408 : 0x425401);
         if (sosho_boot_read(page - 240, &r, &status)) {
             word(r.sequence); word(status); word(r.usb); word(r.links);
             word(r.drops); word(r.reason); word(r.elapsed);

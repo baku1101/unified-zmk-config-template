@@ -4,6 +4,9 @@
 #include <string.h>
 
 int main(void) {
+    assert(sizeof(struct wake_sample) == 16 && WAKE_DEPTH * BOOT_SLOTS == 60);
+    assert(wake_ms(0) == 0 && wake_ms(60000) == 60000);
+    assert(wake_ms(65536) == UINT16_MAX && wake_ms(BOOT_MISSING) == UINT16_MAX);
     struct boot_state state = {0};
     memset(state.r.ms, 0xff, sizeof(state.r.ms));
     int host = 0, split = 0;
