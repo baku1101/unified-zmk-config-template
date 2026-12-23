@@ -34,6 +34,8 @@
 #define BT_LE_ADV_OPT_USE_NAME 4
 #define BT_LE_ADV_OPT_FORCE_NAME_IN_AD 8
 #define BT_LE_ADV_OPT_FILTER_CONN 128
+#define BT_LE_ADV_OPT_DIR_ADDR_RPA 32
+#define BT_LE_ADV_OPT_DIR_MODE_LOW_DUTY 16
 #define ATOMIC_INIT(x) x
 #define BT_GAP_ADV_FAST_INT_MIN_1 48
 #define BT_GAP_ADV_FAST_INT_MAX_1 96
@@ -49,7 +51,7 @@ static const bt_addr_le_t empty_addr={0,0};
 struct zmk_ble_profile {bt_addr_le_t peer;char name[16];};
 struct bt_conn_info {int type,role,state;};
 struct bt_conn {bt_addr_le_t peer;struct bt_conn_info info;int refs,disconnects;};
-struct bt_le_adv_param {unsigned options;int interval_min,interval_max;};
+struct bt_le_adv_param {unsigned options;int interval_min,interval_max;int id;const bt_addr_le_t *peer;};
 struct bt_data {int dummy;};
 struct bt_conn_pairing_feat {int dummy;};
 enum bt_security_err { TEST_SECURITY_FAILURE=7 };
@@ -67,6 +69,7 @@ static int last_min;
 static bt_addr_le_t accepted_peer;
 static int queued,retry_scheduled,retry_delay,stops,starts,unpairs,profile_saves,last_saved_profile;
 static int add_error;
+static int direct_error, direct_attempts;
 static k_spinlock_key_t k_spin_lock(struct k_spinlock *l){return 0;}
 static void k_spin_unlock(struct k_spinlock *l,k_spinlock_key_t k){}
 static int atomic_set(atomic_t *p,int v){int old=*p;*p=v;return old;}
@@ -83,7 +86,17 @@ static bool bt_is_ready(void){return ready;}
 static int bt_le_adv_stop(void){stops++;adv_active=false;return 0;}
 static int bt_le_filter_accept_list_clear(void){assert(!adv_active);accepted_peer=empty_addr;return 0;}
 static int bt_le_filter_accept_list_add(const bt_addr_le_t*a){assert(!adv_active);if(add_error)return add_error;accepted_peer=*a;return 0;}
-static int bt_le_adv_start(const struct bt_le_adv_param*p,struct bt_data*d,size_t n,void*s,size_t l){assert(!adv_active);adv_active=true;adv_options=p->options;last_min=p->interval_min;starts++;return 0;}
+static int bt_le_adv_start(const struct bt_le_adv_param*p,const struct bt_data*d,size_t n,void*s,size_t l){
+    assert(!adv_active);
+    if(p->peer){
+        direct_attempts++;
+        assert(!d&&!n&&!s&&!l&&accepted_peer.value&&bt_addr_le_eq(&accepted_peer,p->peer));
+        assert(p->options==(BT_LE_ADV_OPT_CONN|BT_LE_ADV_OPT_DIR_MODE_LOW_DUTY|BT_LE_ADV_OPT_DIR_ADDR_RPA));
+        assert(p->interval_min==32&&p->interval_max==40);
+        if(direct_error)return direct_error;
+    }
+    adv_active=true;adv_options=p->options;last_min=p->interval_min;starts++;return 0;
+}
 static int k_work_submit(struct k_work *w){queued=1;return 1;}
 static int k_work_reschedule(struct k_work_delayable*w,int delay){retry_scheduled=1;retry_delay=delay;return 1;}
 static int k_work_cancel_delayable(struct k_work_delayable*w){retry_scheduled=0;return 0;}
@@ -113,6 +126,30 @@ static struct bt_conn *host(int slot,int address,int role){struct bt_conn*c=&con
 static void run_work(void){if(queued){queued=0;update_advertising_callback(&update_advertising_work);}}
 static void connect_event(struct bt_conn*c){adv_active=false;connected(c,0);run_work();}
 static void disconnected_event(struct bt_conn*c){c->info.state=BT_CONN_STATE_DISCONNECTED;disconnected(c,0x13);run_work();}
+static void test_directed(void) {
+    reset_test(); first_advertisement=true; clock_ms=500;
+    update_advertising(); run_work();
+    assert(direct_attempts==1&&adv_active&&retry_delay==1000&&directed_deadline==1500);
+    clock_ms=900;update_advertising();run_work();
+    assert(direct_attempts==1&&retry_delay==600);
+    clock_ms=1500;retry_advertising_callback(NULL);run_work();
+    assert(direct_attempts==1&&stops==1&&last_min==32&&retry_delay==5000);
+    assert((adv_options&BT_LE_ADV_OPT_FILTER_CONN)&&accepted_peer.value==10&&unpairs==0);
+    reset_test();first_advertisement=true;direct_error=-5;
+    update_advertising();run_work();
+    assert(direct_attempts==2&&adv_active&&last_min==32&&retry_delay==5000);
+    assert((adv_options&BT_LE_ADV_OPT_FILTER_CONN)&&unpairs==0);
+    direct_error=0;reset_test();first_advertisement=true;
+    zmk_ble_prof_select(4);run_work();
+    assert(direct_attempts==2&&adv_active&&!retry_scheduled&&!accepted_peer.value);
+    reset_test();first_advertisement=true;
+    update_advertising();run_work();zmk_ble_prof_select(2);run_work();
+    assert(direct_attempts==3&&accepted_peer.value==12&&retry_delay==5000);
+    reset_test();first_advertisement=true;
+    update_advertising();run_work();connect_event(host(0,10,1));
+    assert(direct_attempts==4&&!adv_active&&!retry_scheduled&&unpairs==0);
+    puts("PASS directed window, deadline, private target, error fallback, open profile, switching and success");
+}
 static void test_wake(void) {
     assert(defer_split_scan(10,false,false,false)==40);
     assert(defer_split_scan(120,false,false,true)==40);
@@ -135,6 +172,7 @@ static void test_wake(void) {
     puts("PASS startup host priority, transient link, offline fallback, USB and open profile");
 }
 int main(void){
+ test_directed();
  test_wake();
  reset_test();update_advertising();run_work();assert(last_min==48);retry_advertising_callback(NULL);run_work();assert(last_min==160);
  zmk_ble_prof_select(1);run_work();assert(last_min==48);zmk_ble_prof_select(4);run_work();assert(last_min==160);

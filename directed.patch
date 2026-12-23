@@ -1,0 +1,78 @@
+--- a/app/src/ble.c
++++ b/app/src/ble.c
+@@ -73,6 +73,9 @@
+ /* Try fast discovery once on boot, a real disconnect, or manual BT_SEL.
+  * The periodic fallback must not keep the radio in the fast mode forever. */
+ static atomic_t fast_discovery = ATOMIC_INIT(1);
++/* Only the serialized advertising work writes these fields. */
++static bool first_advertisement = true;
++static int64_t directed_deadline;
+ static struct k_spinlock pairing_lock;
+ static struct bt_conn *pairing_conn;
+ static uint8_t pairing_profile;
+@@ -165,6 +168,9 @@
+ #if defined(SOSHO_SHADOW)
+     sosho_probe(27, k_uptime_get_32());
+ #endif
++    bool try_directed = first_advertisement && k_uptime_get() < 5000;
++    first_advertisement = false;
++    directed_deadline = 0;
+     int err = bt_le_filter_accept_list_clear();
+     if (err) {
+         return err;
+@@ -173,6 +179,32 @@
+         err = bt_le_filter_accept_list_add(&peer);
+         if (err) {
+             return err;
++        }
++        /* One bounded, low-duty directed window. The controller refuses this
++         * mode if it cannot use a private target address. Do not send AD data
++         * or keep retrying directed packets if the central ignores them. */
++        if (try_directed && !zmk_ble_active_profile_is_connected()) {
++            const struct bt_le_adv_param direct = {
++                .id = BT_ID_DEFAULT,
++                .options = BT_LE_ADV_OPT_CONN | BT_LE_ADV_OPT_DIR_MODE_LOW_DUTY |
++                           BT_LE_ADV_OPT_DIR_ADDR_RPA,
++                .interval_min = 32, .interval_max = 40, .peer = &peer,
++            };
++#if defined(SOSHO_SHADOW)
++            sosho_probe(28, k_uptime_get_32());
++#endif
++            int rc = bt_le_adv_start(&direct, NULL, 0, NULL, 0);
++#if defined(SOSHO_SHADOW)
++            sosho_probe(37, rc ? (uint32_t)(1 - rc) : 1U);
++#endif
++            if (!rc) {
++                advertised_peer = peer;
++                directed_deadline = k_uptime_get() + 1000;
++#if defined(SOSHO_SHADOW)
++                sosho_boot_mark(ADV_ON);
++#endif
++                return 0;
++            }
+         }
+         params.options |= BT_LE_ADV_OPT_FILTER_CONN;
+         if (!zmk_ble_active_profile_is_connected() && atomic_set(&fast_discovery, 0)) {
+@@ -191,6 +223,7 @@
+     if (!err_adv) {
+         advertised_peer = peer;
+ #if defined(SOSHO_SHADOW)
++        sosho_probe(38, k_uptime_get_32());
+         sosho_boot_mark(ADV_ON);
+ #endif
+     }
+@@ -382,8 +415,12 @@
+         k_work_reschedule(&advertising_retry_work, K_MSEC(100));
+     } else if (advertising_status == ZMK_ADV_CONN && !zmk_ble_active_profile_is_open() &&
+                !zmk_ble_active_profile_is_connected()) {
+-        k_work_reschedule(&advertising_retry_work,
+-                          K_MSEC(CONFIG_ZMK_BLE_ACTIVE_PROFILE_RECONNECT_INTERVAL_MS));
++        int64_t delay = CONFIG_ZMK_BLE_ACTIVE_PROFILE_RECONNECT_INTERVAL_MS;
++        if (directed_deadline) {
++            delay = directed_deadline - k_uptime_get();
++            if (delay < 1) delay = 1;
++        }
++        k_work_reschedule(&advertising_retry_work, K_MSEC(delay));
+     } else {
+         k_work_cancel_delayable(&advertising_retry_work);
+     }
