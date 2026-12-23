@@ -6,7 +6,12 @@
 #include <string.h>
 enum status { STATUS_UNDECIDED, STATUS_TAP, STATUS_HOLD_INTERRUPT, STATUS_HOLD_TIMER };
 enum decision_moment { HT_KEY_DOWN, HT_KEY_UP, HT_OTHER_KEY_DOWN, HT_OTHER_KEY_UP, HT_TIMER_EVENT, HT_QUICK_TAP };
-struct active_hold_tap { enum status status; };
+struct positional_config { int hold_trigger_key_positions_len; int *hold_trigger_key_positions; };
+struct active_hold_tap {
+    enum status status;
+    const struct positional_config *config;
+    int position_of_first_other_key_pressed;
+};
 #include "hold.c"
 struct zmk_hid_mouse_report_body {uint8_t buttons; int16_t d_x, d_y, d_scroll_y, d_scroll_x;};
 #define CONFIG_ZMK_BLE_MOUSE_REPORT_QUEUE_SIZE 20
@@ -62,6 +67,18 @@ int main(void){
     t.status=STATUS_UNDECIDED;decide_hold_preferred(&t,HT_OTHER_KEY_DOWN);assert(t.status==STATUS_HOLD_INTERRUPT);
     t.status=STATUS_UNDECIDED;decide_hold_preferred(&t,HT_TIMER_EVENT);assert(t.status==STATUS_HOLD_TIMER);
     puts("PASS tap, interrupt before timer, hold deadline");
+    const struct positional_config cfg = {sizeof(triggers)/sizeof(triggers[0]), triggers};
+    for (int pos=0; pos<44; pos++) {
+        struct active_hold_tap key = {STATUS_UNDECIDED, &cfg, pos};
+        decide_hold_preferred(&key, HT_OTHER_KEY_DOWN);
+        decide_positional_hold(&key);
+        assert(key.status == (pos == 41 ? STATUS_TAP : STATUS_HOLD_INTERRUPT));
+    }
+    struct active_hold_tap held = {STATUS_UNDECIDED, &cfg, -1};
+    decide_hold_preferred(&held, HT_TIMER_EVENT);
+    decide_positional_hold(&held);
+    assert(held.status == STATUS_HOLD_TIMER);
+    puts("PASS Space-Enter roll, instant layer on other positions, deliberate long hold for zero");
     for(int i=0;i<20;i++)move(4,-3,0,0);
     flush();assert(num==1 && output[0].d_x==80 && output[0].d_y==-60);
     move(1,1,0,0);move(1,1,1,0);move(2,2,1,0);move(0,0,1,1);move(0,0,0,0);flush();

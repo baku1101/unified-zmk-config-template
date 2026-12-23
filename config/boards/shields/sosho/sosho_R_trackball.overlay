@@ -41,7 +41,11 @@
 };
 
 &spi1 { status = "okay"; };
-&trackball { status = "okay"; };
+&trackball {
+    status = "okay";
+    // Keep tracking across short pauses. The driver releases this at ZMK idle.
+    force-awake;
+};
 &trackball_listener {
 	status = "okay";
 	input-processors = <&trackball_runtime_input_processor>;

@@ -42,6 +42,18 @@ hold = (src / 'behaviors' / 'behavior_hold_tap.c').read_text()
 start = hold.index('static void decide_hold_preferred(')
 Path('hold.c').write_text(hold[start:hold.index('\n}', start)+2]+'\n')
 
+# Exercise ZMK's actual positional decision against this build's thumb key list.
+keymap = (Path(__file__).resolve().parents[1] / "config/boards/shields/sosho/sosho.keymap").read_text()
+behavior = keymap.split("sosho_num: sosho_num {", 1)[1].split("};", 1)[0]
+positions = re.search(r"hold-trigger-key-positions\s*=\s*<([^>]+)>", behavior)[1].split()
+assert sorted(map(int, positions)) == [p for p in range(44) if p != 41]
+assert 'tapping-term-ms = <220>;' in behavior and 'flavor = "hold-preferred";' in behavior
+with Path("hold.c").open("a") as f:
+    f.write("static int triggers[] = {" + ",".join(positions) + "};\n")
+    start = hold.index('static bool is_first_other_key_pressed_trigger_key(')
+    end = hold.index('static void decide_hold_tap(', start)
+    f.write(hold[start:end])
+
 # Exercise the exact guard that switches between standard and fast Layer-Tap.
 start = hold.index('if ((event.position == ')
 end = hold.index(' {',start)
