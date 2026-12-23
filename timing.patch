@@ -1,0 +1,178 @@
+--- a/app/src/main.c
++++ b/app/src/main.c
+@@ -4,6 +4,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#if defined(SOSHO_SHADOW)
++#include "sosho_boot.h"
++#endif
+ #include <zephyr/kernel.h>
+ #include <zephyr/device.h>
+ #include <zephyr/devicetree.h>
+@@ -20,11 +23,18 @@
+ #endif
+ 
+ int main(void) {
++#if defined(SOSHO_SHADOW)
++    sosho_boot_mark(MAIN_ENTER);
++#endif
+     LOG_INF("Welcome to ZMK!\n");
+ 
+ #if IS_ENABLED(CONFIG_SETTINGS)
+     settings_subsys_init();
++#if defined(SOSHO_SHADOW)
++    sosho_boot_settings(settings_load());
++#else
+     settings_load();
++#endif
+ #endif
+ 
+ #ifdef CONFIG_ZMK_DISPLAY
+--- a/app/src/ble.c
++++ b/app/src/ble.c
+@@ -4,6 +4,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#if defined(SOSHO_SHADOW)
++#include "sosho_boot.h"
++#endif
+ #include <zephyr/device.h>
+ #include <zephyr/init.h>
+ 
+@@ -181,6 +184,9 @@
+ #if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
+     if (!err_adv) {
+         advertised_peer = peer;
++#if defined(SOSHO_SHADOW)
++        sosho_boot_mark(ADV_ON);
++#endif
+     }
+ #endif
+     return err_adv;
+@@ -740,6 +746,9 @@
+ 
+     if (is_conn_active_profile(conn)) {
+         LOG_DBG("Active profile connected");
++#if defined(SOSHO_SHADOW)
++        sosho_boot_link(conn);
++#endif
+         k_work_submit(&raise_profile_changed_event_work);
+     }
+ }
+@@ -760,6 +769,9 @@
+     }
+ 
+ #if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++#if defined(SOSHO_SHADOW)
++    sosho_boot_disconnect(conn, reason);
++#endif
+     release_pairing_connection(conn);
+     if (is_conn_active_profile(conn)) {
+         atomic_set(&fast_discovery, 1);
+@@ -783,6 +795,12 @@
+ 
+     if (!err) {
+         LOG_DBG("Security changed: %s level %u", addr, level);
++#if defined(SOSHO_SHADOW)
++        if (level >= BT_SECURITY_L2 && is_conn_active_profile(conn)) {
++            sosho_boot_host(conn, HOST_SECURE);
++            sosho_boot_check_hid();
++        }
++#endif
+     } else {
+         LOG_ERR("Security failed: %s level %u err %d", addr, level, err);
+     }
+@@ -997,7 +1015,13 @@
+ }
+ 
+ static int zmk_ble_init(void) {
++#if defined(SOSHO_SHADOW)
++    sosho_boot_mark(BT_BEGIN);
++#endif
+     int err = bt_enable(NULL);
++#if defined(SOSHO_SHADOW)
++    if (!err || err == -EALREADY) sosho_boot_mark(BT_END);
++#endif
+ 
+     if (err < 0 && err != -EALREADY) {
+         LOG_ERR("BLUETOOTH FAILED (%d)", err);
+--- a/app/src/hog.c
++++ b/app/src/hog.c
+@@ -4,6 +4,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#if defined(SOSHO_SHADOW)
++#include "sosho_boot.h"
++#endif
+ #include <zephyr/settings/settings.h>
+ #include <zephyr/init.h>
+ 
+@@ -233,6 +236,9 @@
+ 
+ static void input_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value) {
+     host_requests_notification = (value == BT_GATT_CCC_NOTIFY) ? 1 : 0;
++#if defined(SOSHO_SHADOW)
++    if (value == BT_GATT_CCC_NOTIFY) sosho_boot_check_hid();
++#endif
+ }
+ 
+ static ssize_t write_ctrl_point(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+@@ -300,6 +306,22 @@
+     BT_GATT_CHARACTERISTIC(BT_UUID_HIDS_CTRL_POINT, BT_GATT_CHRC_WRITE_WITHOUT_RESP,
+                            BT_GATT_PERM_WRITE, NULL, write_ctrl_point, &ctrl_point));
+ 
++#if defined(SOSHO_SHADOW)
++// The keyboard value is attr 6, after its declaration at attr 5.
++// Check the actual subscription on the selected link, outside CCC/BT callbacks.
++static void check_keyboard_ready(struct k_work *work) {
++    ARG_UNUSED(work);
++    struct bt_conn *conn = zmk_ble_active_profile_conn();
++    if (!conn) return;
++    if (bt_conn_get_security(conn) >= BT_SECURITY_L2 &&
++        bt_gatt_is_subscribed(conn, &hog_svc.attrs[6], BT_GATT_CCC_NOTIFY))
++        sosho_boot_host(conn, HID_READY);
++    bt_conn_unref(conn);
++}
++static K_WORK_DEFINE(check_ready, check_keyboard_ready);
++void sosho_boot_check_hid(void) { k_work_submit(&check_ready); }
++
++#endif
+ K_THREAD_STACK_DEFINE(hog_q_stack, CONFIG_ZMK_BLE_THREAD_STACK_SIZE);
+ 
+ struct k_work_q hog_work_q;
+@@ -323,6 +345,10 @@
+         };
+ 
+         int err = bt_gatt_notify_cb(conn, &notify_params);
++#if defined(SOSHO_SHADOW)
++        if (!err && bt_conn_get_security(conn) >= BT_SECURITY_L2)
++            sosho_boot_host(conn, FIRST_TX);
++#endif
+         if (err == -EPERM) {
+             bt_conn_set_security(conn, BT_SECURITY_L2);
+         } else if (err) {
+--- a/app/src/split/bluetooth/central.c
++++ b/app/src/split/bluetooth/central.c
+@@ -4,6 +4,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#if defined(SOSHO_SHADOW)
++#include "sosho_boot.h"
++#endif
+ #include <zephyr/types.h>
+ #include <zephyr/init.h>
+ #include <zephyr/kernel.h>
+@@ -1199,6 +1202,9 @@
+         return err;
+     }
+ 
++#if defined(SOSHO_SHADOW)
++    sosho_boot_mark(SPLIT_SCAN);
++#endif
+     LOG_DBG("Scanning successfully started");
+     return 0;
+ }

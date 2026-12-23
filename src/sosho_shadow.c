@@ -7,6 +7,7 @@
 #include <cormoran/runtime_combo/runtime_combo.h>
 #include <pb_encode.h>
 #include "sosho_watch.h"
+#include "sosho_boot.h"
 #include "sosho_shadow.h"
 
 static struct learner model;
@@ -60,6 +61,7 @@ static void offer(struct sample e) {
 }
 
 void sosho_position(uint32_t pos, bool down, uint32_t at) {
+    if (down && pos < POSITIONS) sosho_boot_mark(FIRST_DOWN);
     if (pos < POSITIONS)
         offer((struct sample){.at=at, .kind=down ? RAW_DOWN : RAW_UP, .pos=pos,
                               .layer=down ? zmk_keymap_highest_layer_active() : 0});
@@ -96,7 +98,17 @@ static bool read_shadow(const zmk_custom_CallRequest *req, pb_callback_t *res) {
     uint8_t page = req->payload.bytes[0];
     used = 0;
     word(1); // format version
-    if (!page) {
+    if (page >= 240 && page <= 240 + BOOT_SLOTS && !sys_get_le32(req->payload.bytes + 1)) {
+        struct boot_record r;
+        uint32_t status;
+        BUILD_ASSERT((11 + BOOT_EVENT_COUNT) * 4 <= sizeof(payload));
+        word(0); word(page); word(0x425401); // Boot timeline, version 1
+        if (sosho_boot_read(page - 240, &r, &status)) {
+            word(r.sequence); word(status); word(r.usb); word(r.links);
+            word(r.drops); word(r.reason); word(r.elapsed);
+            for (unsigned i = 0; i < BOOT_EVENT_COUNT; i++) word(r.ms[i]);
+        }
+    } else if (!page) {
         if (k_mutex_lock(&stats_lock, K_MSEC(80))) return false;
         word(++generation); word(0); word(model.count);
         word(model.presses); word(model.intervals); word(model.overlaps);

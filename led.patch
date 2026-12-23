@@ -1,0 +1,31 @@
+--- a/src/widget.c
++++ b/src/widget.c
+@@ -1,3 +1,6 @@
++#if defined(SOSHO_SHADOW)
++#include "sosho_boot.h"
++#endif
+ #include <zephyr/device.h>
+ #include <zephyr/devicetree.h>
+ #include <zephyr/drivers/led.h>
+@@ -99,7 +102,11 @@
+         if ((bit & led_current_color) != (bit & color)) {
+             // bits are different, so we need to change one
+             if (bit & color) {
++#if defined(SOSHO_SHADOW)
++                if (led_on(led_dev, rgb_idx[pos]) == 0) sosho_boot_mark(LED_ON_FIRST);
++#else
+                 led_on(led_dev, rgb_idx[pos]);
++#endif
+             } else {
+                 led_off(led_dev, rgb_idx[pos]);
+             }
+@@ -402,6 +409,9 @@
+ #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+     // check and indicate battery level on thread start
+     LOG_INF("Indicating initial battery status");
++#if defined(SOSHO_SHADOW)
++    sosho_boot_mark(LED_CHECK);
++#endif
+ 
+     indicate_battery();
+ 

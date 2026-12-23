@@ -19,6 +19,8 @@ jobs:
           west update --narrow --fetch-opt=--filter=tree:0
           west zephyr-export
           git -C zmk apply ../../sosho.patch
+          git -C zmk apply ../../timing.patch
+          git -C zmk-rgbled-widget apply ../../led.patch
           git -C zmk-module-settings-rpc apply ../../settings.patch
       - name: Test host switching, motion and thumb key
         run: |

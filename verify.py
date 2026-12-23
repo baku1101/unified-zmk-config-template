@@ -2,6 +2,9 @@ from pathlib import Path
 import hashlib, struct, subprocess
 
 test = Path(__file__).resolve().parent / "tests/test_shadow.c"
+subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                str(test.with_name("test_boot.c")), "-o", "boot-test"], check=True)
+subprocess.run(["./boot-test"], check=True)
 subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(test),
                 "-o", "shadow-test"], check=True)
 subprocess.run(["./shadow-test"], check=True)
@@ -14,6 +17,8 @@ for side in ("R_trackball", "L_trackpad"):
     assert "CONFIG_FLASH_LOAD_OFFSET=0x27000" in config
     if side.startswith("R"):
         assert b"startup_scan" in (build / "zmk.elf").read_bytes()
+        assert b"sosho_boot_host" in (build / "zmk.elf").read_bytes()
+        assert b"soshoboot/0" in (build / "zmk.elf").read_bytes()
         for key in ("STUDIO_LOCKING", "STUDIO_LOCK_ON_DISCONNECT",
                     "STUDIO_LOCK_BLE_DIRECT_ADVERTISING_ON_UNLOCK"):
             assert f"CONFIG_ZMK_{key}=y" not in config, key
