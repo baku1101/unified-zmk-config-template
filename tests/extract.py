@@ -41,3 +41,19 @@ Path("mouse_send.c").write_text(hog[start:hog.index("#endif // IS_ENABLED(CONFIG
 hold = (src / 'behaviors' / 'behavior_hold_tap.c').read_text()
 start = hold.index('static void decide_hold_preferred(')
 Path('hold.c').write_text(hold[start:hold.index('\n}', start)+2]+'\n')
+
+# Exercise the exact guard that switches between standard and fast Layer-Tap.
+start = hold.index('if ((event.position == ')
+end = hold.index(' {',start)
+with Path("hold.c").open("a") as f:
+    f.write("""
+#define SPACE 44
+#define DT_NODELABEL(x) 1
+#define DEVICE_DT_GET(x) (x)
+static int fast_space(int pos, int code, int dev) {
+    struct { int position; } event={pos};
+    struct key { int param2; } key={code}, *binding=&key;
+    """ + hold[start:end] + """ return 1;
+    return 0;
+}
+""")

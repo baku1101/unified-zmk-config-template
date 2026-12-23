@@ -50,6 +50,12 @@ static void move(int x,int y,int btn,int wh){
 }
 static void flush(void){num=0;send_mouse_report_callback(NULL);assert(!count);}
 int main(void){
+    for(int pos=0;pos<44;pos++){
+        assert(fast_space(pos,SPACE,1)==(pos==38 || pos==39));
+        assert(!fast_space(pos,SPACE,2));
+        assert(!fast_space(pos,SPACE+1,1));
+    }
+    puts("PASS both left thumb slots, all other positions, non-Space and non-LT");
     struct active_hold_tap t={0};
     decide_hold_preferred(&t,HT_KEY_DOWN);assert(t.status==STATUS_UNDECIDED);
     decide_hold_preferred(&t,HT_KEY_UP);assert(t.status==STATUS_TAP);

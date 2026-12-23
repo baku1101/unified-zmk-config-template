@@ -554,7 +554,7 @@
 +    /* Match Studio's existing Layer-Tap + Space on the left thumb, including
 +     * a user-renumbered layer. Keep all other Layer-Taps unchanged. */
 +#if DT_NODE_EXISTS(DT_NODELABEL(sosho_num)) && DT_NODE_EXISTS(DT_NODELABEL(lt))
-+    if (event.position == 39 && binding->param2 == SPACE &&
++    if ((event.position == 38 || event.position == 39) && binding->param2 == SPACE &&
 +        dev == DEVICE_DT_GET(DT_NODELABEL(lt))) {
 +        cfg = DEVICE_DT_GET(DT_NODELABEL(sosho_num))->config;
 +    }
