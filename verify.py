@@ -13,6 +13,7 @@ for side in ("R_trackball", "L_trackpad"):
     assert "CONFIG_ZMK_BLE_CLEAR_BONDS_ON_START=y" not in config
     assert "CONFIG_FLASH_LOAD_OFFSET=0x27000" in config
     if side.startswith("R"):
+        assert b"startup_scan" in (build / "zmk.elf").read_bytes()
         for key in ("STUDIO_LOCKING", "STUDIO_LOCK_ON_DISCONNECT",
                     "STUDIO_LOCK_BLE_DIRECT_ADVERTISING_ON_UNLOCK"):
             assert f"CONFIG_ZMK_{key}=y" not in config, key

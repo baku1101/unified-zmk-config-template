@@ -84,7 +84,7 @@
  #define DEVICE_NAME CONFIG_BT_DEVICE_NAME
  #define DEVICE_NAME_LEN (sizeof(DEVICE_NAME) - 1)
  
-@@ -77,6 +154,35 @@
+@@ -77,6 +154,37 @@
                    BT_UUID_16_ENCODE(BT_UUID_BAS_VAL)                        /* Battery Service */
                    ),
  };
@@ -104,8 +104,10 @@
 +        }
 +        params.options |= BT_LE_ADV_OPT_FILTER_CONN;
 +        if (!zmk_ble_active_profile_is_connected() && atomic_set(&fast_discovery, 0)) {
-+            params.interval_min = BT_GAP_ADV_FAST_INT_MIN_1;
-+            params.interval_max = BT_GAP_ADV_FAST_INT_MAX_1;
++            /* First boot burst only, until the normal five-second refresh. */
++            bool boot = k_uptime_get() < 5000;
++            params.interval_min = boot ? 32 : BT_GAP_ADV_FAST_INT_MIN_1; /* 20 ms */
++            params.interval_max = boot ? 40 : BT_GAP_ADV_FAST_INT_MAX_1; /* 25 ms */
 +        }
 +    }
 +#endif
@@ -120,7 +122,7 @@
  
  #if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
  
-@@ -168,21 +274,42 @@
+@@ -168,21 +276,42 @@
      advertising_status = ZMK_ADV_DIR;
  
  #define CHECKED_OPEN_ADV()                                                                         \
@@ -165,7 +167,7 @@
      } else if (!zmk_ble_active_profile_is_connected()) {
          desired_adv = ZMK_ADV_CONN;
          // Need to fix directed advertising for privacy centrals. See
-@@ -222,9 +349,46 @@
+@@ -222,9 +351,46 @@
      return 0;
  };
  
@@ -213,7 +215,7 @@
  
  static void clear_profile_bond(uint8_t profile) {
      if (bt_addr_le_cmp(&profiles[profile].peer, BT_ADDR_LE_ANY)) {
-@@ -236,6 +400,9 @@
+@@ -236,6 +402,9 @@
  void zmk_ble_clear_bonds(void) {
      LOG_DBG("zmk_ble_clear_bonds()");
  
@@ -223,7 +225,7 @@
      clear_profile_bond(active_profile);
      update_advertising();
  };
-@@ -243,6 +410,9 @@
+@@ -243,6 +412,9 @@
  void zmk_ble_clear_all_bonds(void) {
      LOG_DBG("zmk_ble_clear_all_bonds()");
  
@@ -233,7 +235,7 @@
      // Unpair all profiles
      for (int i = 0; i < ZMK_BLE_PROFILE_COUNT; i++) {
          clear_profile_bond(i);
-@@ -294,10 +464,31 @@
+@@ -294,10 +466,31 @@
  
      LOG_DBG("profile %d", index);
      if (active_profile == index) {
@@ -265,7 +267,7 @@
      ble_save_profile();
  
      update_advertising();
-@@ -366,6 +557,9 @@
+@@ -366,6 +559,9 @@
          LOG_ERR("Failed to set new device name (err %d)", err);
          return err;
      }
@@ -275,7 +277,7 @@
      if (advertising_status == ZMK_ADV_CONN) {
          // Stop current advertising so it can restart with new name
          err = bt_le_adv_stop();
-@@ -375,6 +569,7 @@
+@@ -375,6 +571,7 @@
              return err;
          }
      }
@@ -283,7 +285,7 @@
      return update_advertising();
  }
  
-@@ -518,7 +713,11 @@
+@@ -518,7 +715,11 @@
      }
  
      bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
@@ -295,7 +297,7 @@
  
      if (err) {
          LOG_WRN("Failed to connect to %s (%u)", addr, err);
-@@ -528,6 +727,13 @@
+@@ -528,6 +729,13 @@
  
      LOG_DBG("Connected %s", addr);
  
@@ -309,7 +311,7 @@
      update_advertising();
  
      if (is_conn_active_profile(conn)) {
-@@ -551,6 +757,13 @@
+@@ -551,6 +759,13 @@
          return;
      }
  
@@ -323,7 +325,7 @@
      // We need to do this in a work callback, otherwise the advertising update will still see the
      // connection for a profile as active, and not start advertising yet.
      k_work_submit(&update_advertising_work);
-@@ -628,6 +841,10 @@
+@@ -628,6 +843,10 @@
  #endif
  
      LOG_DBG("Pairing cancelled: %s", addr);
@@ -334,7 +336,7 @@
  }
  
  static bool pairing_allowed_for_current_profile(struct bt_conn *conn) {
-@@ -642,6 +859,11 @@
+@@ -642,6 +861,11 @@
      bt_conn_get_info(conn, &info);
  
      LOG_DBG("role %d, open? %s", info.role, zmk_ble_active_profile_is_open() ? "yes" : "no");
@@ -346,7 +348,7 @@
      if (info.role == BT_CONN_ROLE_PERIPHERAL && !pairing_allowed_for_current_profile(conn)) {
          LOG_WRN("Rejecting pairing request to taken profile %d", active_profile);
          return BT_SECURITY_ERR_PAIR_NOT_ALLOWED;
-@@ -653,6 +875,7 @@
+@@ -653,6 +877,7 @@
  static void auth_pairing_complete(struct bt_conn *conn, bool bonded) {
      struct bt_conn_info info;
      char addr[BT_ADDR_LE_STR_LEN];
@@ -354,7 +356,7 @@
      const bt_addr_le_t *dst = bt_conn_get_dst(conn);
  
      bt_addr_le_to_str(dst, addr, sizeof(addr));
-@@ -663,15 +886,43 @@
+@@ -663,15 +888,43 @@
          return;
      }
  
@@ -400,7 +402,7 @@
  
  static struct bt_conn_auth_cb zmk_ble_auth_cb_display = {
      .pairing_accept = auth_pairing_accept,
-@@ -685,6 +936,9 @@
+@@ -685,6 +938,9 @@
  
  static struct bt_conn_auth_info_cb zmk_ble_auth_info_cb_display = {
      .pairing_complete = auth_pairing_complete,
@@ -410,7 +412,7 @@
  };
  
  static void zmk_ble_ready(int err) {
-@@ -732,6 +986,9 @@
+@@ -732,6 +988,9 @@
      bt_conn_auth_cb_register(&zmk_ble_auth_cb_display);
      bt_conn_auth_info_cb_register(&zmk_ble_auth_info_cb_display);
  
@@ -774,3 +776,89 @@ index f9033a41..2f2d2c59 100644
  
  int zmk_event_manager_raise_after(zmk_event_t *event, const struct zmk_listener *listener) {
      uint8_t len = __event_subscriptions_end - __event_subscriptions_start;
+
+--- a/app/src/split/bluetooth/central.c
++++ b/app/src/split/bluetooth/central.c
+@@ -22,6 +22,9 @@
+ 
+ #include <zmk/stdlib.h>
+ #include <zmk/ble.h>
++#if defined(SOSHO_SHADOW) && defined(CONFIG_USB_DEVICE_STACK)
++#include <zmk/usb.h>
++#endif
+ #include <zmk/behavior.h>
+ #include <zmk/sensors.h>
+ #include <zmk/split/transport/central.h>
+@@ -1119,6 +1122,49 @@
+     }
+ }
+ 
++#if defined(SOSHO_SHADOW)
++// The same radio advertises to the PC and scans for the other half.
++// Leave initial connection establishment a bounded, scan-free window.
++// Once released, never interpose on ordinary split recovery or host switching.
++static int64_t host_seen = -1;
++static bool startup_finished;
++static void resume_split_scan(struct k_work *work);
++static K_WORK_DELAYABLE_DEFINE(startup_scan, resume_split_scan);
++
++static int defer_split_scan(int64_t now, bool powered, bool open, bool connected) {
++    if (startup_finished || powered || open || now >= 5000) {
++        startup_finished = true;
++        return 0;
++    }
++    if (!connected) {
++        host_seen = -1;
++    } else if (host_seen < 0) {
++        host_seen = now;
++    } else if (now - host_seen >= 120) {
++        startup_finished = true;
++        return 0;
++    }
++    return (int)MIN(40, 5000 - now);
++}
++
++static void resume_split_scan(struct k_work *work) {
++    ARG_UNUSED(work);
++    if (!is_enabled || is_scanning) {
++        return;
++    }
++    bool powered = false;
++#if defined(CONFIG_USB_DEVICE_STACK)
++    powered = zmk_usb_is_powered();
++#endif
++    int delay = defer_split_scan(k_uptime_get(), powered, zmk_ble_active_profile_is_open(),
++                                 zmk_ble_active_profile_is_connected());
++    if (delay > 0 && k_work_reschedule(&startup_scan, K_MSEC(delay)) >= 0) {
++        return;
++    }
++    start_scanning();
++}
++#endif
++
+ static int start_scanning(void) {
+     if (!is_enabled) {
+         LOG_DBG("Not scanning, we're disabled");
+@@ -1148,6 +1194,7 @@
+     is_scanning = true;
+     int err = bt_le_scan_start(BT_LE_SCAN_PASSIVE, split_central_device_found);
+     if (err < 0) {
++        is_scanning = false;
+         LOG_ERR("Scanning failed to start (err %d)", err);
+         return err;
+     }
+@@ -1447,6 +1494,14 @@
+ 
+ static int split_central_bt_set_enabled(bool enabled) {
+     is_enabled = enabled;
++#if defined(SOSHO_SHADOW)
++    if (!enabled) {
++        k_work_cancel_delayable(&startup_scan);
++    } else if (k_uptime_get() < 5000 && !startup_finished &&
++               k_work_reschedule(&startup_scan, K_NO_WAIT) >= 0) {
++        return 0;
++    }
++#endif
+     if (enabled) {
+         return start_scanning();
+     } else {

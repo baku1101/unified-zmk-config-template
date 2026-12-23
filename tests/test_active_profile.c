@@ -101,6 +101,10 @@ bt_addr_le_t *zmk_ble_active_profile_addr(void);
 int update_advertising(void);
 static bool zmk_ble_active_profile_is_connected(void);
 static void set_profile_address(uint8_t index,const bt_addr_le_t *addr);
+static int64_t clock_ms;
+static int64_t k_uptime_get(void){return clock_ms;}
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#include "boot_gate.inc"
 #include "production.inc"
 static void set_profile_address(uint8_t index,const bt_addr_le_t *addr){profiles[index].peer=*addr;last_saved_profile=index;}
 static bool zmk_ble_active_profile_is_connected(void){return zmk_ble_profile_is_connected(active_profile);}
@@ -109,7 +113,29 @@ static struct bt_conn *host(int slot,int address,int role){struct bt_conn*c=&con
 static void run_work(void){if(queued){queued=0;update_advertising_callback(&update_advertising_work);}}
 static void connect_event(struct bt_conn*c){adv_active=false;connected(c,0);run_work();}
 static void disconnected_event(struct bt_conn*c){c->info.state=BT_CONN_STATE_DISCONNECTED;disconnected(c,0x13);run_work();}
+static void test_wake(void) {
+    assert(defer_split_scan(10,false,false,false)==40);
+    assert(defer_split_scan(120,false,false,true)==40);
+    assert(defer_split_scan(200,false,false,false)==40); // dropped after 80 ms
+    assert(defer_split_scan(230,false,false,true)==40);
+    assert(defer_split_scan(310,false,false,true)==40);
+    assert(defer_split_scan(350,false,false,true)==0);
+    assert(defer_split_scan(420,false,false,false)==0); // never re-gate
+    startup_finished=false;
+    assert(defer_split_scan(4995,false,false,false)==5);
+    assert(defer_split_scan(5000,false,false,false)==0);
+    startup_finished=false;
+    assert(defer_split_scan(100,true,false,false)==0);
+    startup_finished=false;
+    assert(defer_split_scan(100,false,true,false)==0);
+    reset_test(); clock_ms=500; update_advertising(); run_work();
+    assert(last_min==32 && accepted_peer.value==10 && (adv_options & BT_LE_ADV_OPT_FILTER_CONN));
+    clock_ms=5500; retry_advertising_callback(NULL); run_work();
+    assert(last_min==160 && retry_scheduled && retry_delay==5000);
+    puts("PASS startup host priority, transient link, offline fallback, USB and open profile");
+}
 int main(void){
+ test_wake();
  reset_test();update_advertising();run_work();assert(last_min==48);retry_advertising_callback(NULL);run_work();assert(last_min==160);
  zmk_ble_prof_select(1);run_work();assert(last_min==48);zmk_ble_prof_select(4);run_work();assert(last_min==160);
  reset_test();update_advertising();run_work();assert(adv_active&&(adv_options&BT_LE_ADV_OPT_FILTER_CONN)&&accepted_peer.value==10);assert(unpairs==0);

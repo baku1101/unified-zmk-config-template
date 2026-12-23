@@ -72,3 +72,9 @@ static int fast_space(int pos, int code, int dev) {
     start = hold.index('static bool sosho_thumb_pair(')
     end = hold.index('static void decide_retro_tap(', start)
     f.write(hold[start:end])
+
+# Exercise the same startup policy used by the right half, without a radio.
+s = (src / 'split/bluetooth/central.c').read_text()
+assert "k_work_reschedule(&startup_scan" in s
+Path("boot_gate.inc").write_text(s[s.index("static int64_t host_seen"):s.index("static void resume_split_scan")] +
+                                 function("defer_split_scan"))
