@@ -19,7 +19,7 @@
         y-invert;
         temp-layer-transparent-behavior = <&trans>;
         temp-layer-kp-behavior = <&kp>;
-        temp-layer-keep-keycodes = <LEFT_CONTROL LEFT_SHIFT LEFT_ALT LEFT_GUI RIGHT_CONTROL RIGHT_SHIFT RIGHT_ALT RIGHT_GUI>;
+        temp-layer-keep-keycodes = <0xe0 0xe1 0xe2 0xe3 0xe4 0xe5 0xe6 0xe7>;
         #input-processor-cells = <0>;
     };
 
@@ -35,7 +35,7 @@
         track-remainders;
         temp-layer-transparent-behavior = <&trans>;
         temp-layer-kp-behavior = <&kp>;
-        temp-layer-keep-keycodes = <LEFT_CONTROL LEFT_SHIFT LEFT_ALT LEFT_GUI RIGHT_CONTROL RIGHT_SHIFT RIGHT_ALT RIGHT_GUI>;
+        temp-layer-keep-keycodes = <0xe0 0xe1 0xe2 0xe3 0xe4 0xe5 0xe6 0xe7>;
         #input-processor-cells = <0>;
     };
 };

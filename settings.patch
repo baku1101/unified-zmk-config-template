@@ -1,0 +1,11 @@
+--- a/src/studio/settings_rpc_handler.c
++++ b/src/studio/settings_rpc_handler.c
+@@ -155,7 +155,7 @@
+     int subsystem_idx = get_subsystem_index();
+     if (subsystem_idx < 0) {
+         LOG_ERR("Failed to get subsystem index");
+-        return -ENOENT;
++        return;
+     }
+     zmk_settings_Notification notification =
+         zmk_settings_Notification_init_zero;

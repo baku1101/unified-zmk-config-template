@@ -11,13 +11,23 @@ for side in ("R_trackball", "L_trackpad"):
         for key in ("STUDIO_LOCKING", "STUDIO_TRANSPORT_BLE", "STUDIO_TRANSPORT_UART",
                     "BLE_ACTIVE_PROFILE_ONLY", "RUNTIME_SENSOR_ROTATE_STUDIO_RPC",
                     "RUNTIME_COMBO_STUDIO_RPC", "RUNTIME_MACRO_STUDIO_RPC",
-                    "BEHAVIOR_LOCAL_ID_TYPE_SETTINGS_TABLE", "PMW3610_STUDIO_RPC"):
+                    "BEHAVIOR_LOCAL_ID_TYPE_SETTINGS_TABLE", "PMW3610_STUDIO_RPC",
+                    "FAST_KEYMAP_STUDIO_RPC", "KSCAN_DIAGNOSTICS_STUDIO_RPC",
+                    "DEFAULT_LAYER_STUDIO_RPC", "OS_DETECTION_STUDIO_RPC",
+                    "SETTINGS_RPC_STUDIO", "BLE_MANAGEMENT_STUDIO_RPC",
+                    "DEVICE_INFO_STUDIO_RPC", "BATTERY_HISTORY_STUDIO_RPC",
+                    "RUNTIME_INPUT_PROCESSOR_STUDIO_RPC", "WATCHDOG_STUDIO_RPC",
+                    "INPUT_STREAM_FEATURE_STUDIO_RPC", "PHYSICAL_LAYOUTS_FEATURE_STUDIO_RPC"):
             assert f"CONFIG_ZMK_{key}=y" in config, key
         dts = (build / "zephyr.dts").read_text()
         assert dts.count("sensor-bindings =") == 6, "Missing per-layer dial bindings"
         assert 'flavor = "hold-preferred"' in dts and "sosho_num" in dts
     else:
         assert "CONFIG_INPUT_PINNACLE=y" in config
+    for item in config:
+        if item.startswith(("CONFIG_BT_MAX_PAIRED=", "CONFIG_BT_MAX_CONN=", "CONFIG_BT_CTLR_TX_PWR_DBM=",
+                            "CONFIG_BT_PERIPHERAL_PREF_", "CONFIG_ZMK_SPLIT_BLE_PREF_", "CONFIG_USB_HID_POLL_")):
+            print(side, item)
     image = Path(f"firmware/sosho_{side}.uf2").read_bytes()
     assert image and len(image) % 512 == 0
     for index in range(len(image) // 512):

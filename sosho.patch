@@ -562,3 +562,57 @@
  
      if (undecided_hold_tap != NULL) {
          LOG_DBG("ERROR another hold-tap behavior is undecided.");
+diff --git a/app/include/zmk/studio/custom.h b/app/include/zmk/studio/custom.h
+index f9033a41..2f2d2c59 100644
+--- a/app/include/zmk/studio/custom.h
++++ b/app/include/zmk/studio/custom.h
+@@ -6,6 +6,8 @@
+ 
+ #pragma once
+ 
++#include <stdint.h>
++
+ #include <proto/zmk/custom.pb.h>
+ #include <zmk/event_manager.h>
+ #include <zmk/studio/rpc.h>
+@@ -103,15 +105,15 @@ bool zmk_rpc_custom_subsystem_encode_response_payload(pb_ostream_t *stream,
+     /** bufer */                                                                                   \
+     static response_type zmk_rpc_custom_subsystem_response_buffer_##_subsystem_identifier;         \
+     /** sequence (pseudo) pointer for buffer usage tracking */                                     \
+-    static void *zmk_rpc_custom_subsystem_response_buffer_seq_##_subsystem_identifier;             \
++    static uintptr_t zmk_rpc_custom_subsystem_response_buffer_seq_##_subsystem_identifier;         \
+                                                                                                    \
+     static inline bool zmk_rpc_custom_subsystem_encode_response_##_subsystem_identifier(           \
+         pb_ostream_t *stream, const pb_field_t *payload_field, void *const *arg) {                 \
+-        const void *seq = (void *)*arg;                                                            \
++        const uintptr_t seq = (uintptr_t)*arg;                                                     \
+         if (seq != zmk_rpc_custom_subsystem_response_buffer_seq_##_subsystem_identifier) {         \
+-            LOG_DBG("response buffer is in use by other request: expected=%d current=%d",          \
+-                    (int)seq,                                                                      \
+-                    (int)zmk_rpc_custom_subsystem_response_buffer_seq_##_subsystem_identifier);    \
++            LOG_DBG("response buffer is in use by other request: expected=%lu current=%lu",        \
++                    (unsigned long)seq,                                                            \
++                    (unsigned long)zmk_rpc_custom_subsystem_response_buffer_seq_##_subsystem_identifier); \
+             return false; /* buffer was used by others before encoding */                          \
+         }                                                                                          \
+         return zmk_rpc_custom_subsystem_encode_response_payload(                                   \
+@@ -127,7 +129,7 @@ bool zmk_rpc_custom_subsystem_encode_response_payload(pb_ostream_t *stream,
+         encode_response->funcs.encode =                                                            \
+             zmk_rpc_custom_subsystem_encode_response_##_subsystem_identifier;                      \
+         encode_response->arg =                                                                     \
+-            ++zmk_rpc_custom_subsystem_response_buffer_seq_##_subsystem_identifier;                \
++            (void *)++zmk_rpc_custom_subsystem_response_buffer_seq_##_subsystem_identifier;        \
+         return &zmk_rpc_custom_subsystem_response_buffer_##_subsystem_identifier;                  \
+     }
+ 
+--- a/app/include/zmk/event_manager.h
++++ b/app/include/zmk/event_manager.h
+@@ -192,5 +192,8 @@
+ #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+ 
++/* The relay macros are also used without the full split central header. */
++int zmk_split_central_send_relay_event(struct zmk_split_relay_event_payload *payload);
++
+ /**
+  * @brief Define event listener for _event_type to send given event to peripheral.
+  * @param event_type name of event struct type
