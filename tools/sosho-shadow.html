@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>sosho ｜ 打鍵タイミング</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#142c31;font:15px/1.7 system-ui,"Yu Gothic UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1060px;margin:auto;padding:34px 24px 54px}header,nav,.between{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #cdd8d5;padding-bottom:18px}strong.logo{font-size:23px;letter-spacing:.07em}small,.muted,p{color:#52696b}p{margin:8px 0 15px}
+h1{font-size:clamp(24px,4vw,34px);letter-spacing:.02em;margin:26px 0 0}h2{font-size:19px;margin:24px 0 10px}h3{font-size:16px;margin:0}
+button,.file{font:inherit;font-weight:600;cursor:pointer;border:1px solid #a3b7b3;border-radius:9px;padding:9px 16px;background:#fff;color:#163b3d}
+button:hover,.file:hover{border-color:#008270}button:disabled{opacity:.45;cursor:auto}button.primary{background:#006958;color:white;border-color:#006958}
+nav{justify-content:flex-start;gap:8px}#status{font-size:14px;background:#e2eeeb;border-radius:8px;padding:12px 16px;margin:16px 0;color:#0e594f}
+#status.warn{background:#fff0df;color:#88401b}.tag{font-size:13px;background:#d8ebe5;padding:4px 11px;color:#085746;border-radius:20px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.metrics>div,article,.guide{background:white;padding:18px;border:1px solid #dae1de;border-radius:14px}
+.metrics b{font-size:27px;display:block}.metrics small{font-size:13px}article{margin:12px 0}article p{font-size:14px}summary{cursor:pointer;font-weight:600}details{margin-top:13px}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}th,td{padding:8px 7px;border-bottom:1px solid #e5ece9}th{font-size:13px;font-weight:500;color:#486465}
+td:first-child,th:first-child{text-align:left}tr.current{background:#f1f5f6}tr.best{background:#daefe6}td:nth-child(2){width:41%}
+.track{display:inline-block;vertical-align:middle;background:#e4eeed;width:55%;height:7px;border-radius:4px;margin-right:10px;overflow:hidden}
+.track i{display:block;height:100%;background:#168776}.scroll{overflow:auto}.guide{margin-top:18px}li{margin:5px 0}
+.footer{font-size:13px;margin-top:16px}.pick{position:absolute;width:1px;height:1px;opacity:0}.file:focus-within{outline:2px solid #007966}
+@media(max-width:680px){main{padding:20px 14px}.metrics{grid-template-columns:1fr 1fr}.track{display:none}article,.guide{padding:14px}td:nth-child(2){width:auto}td,th{padding:7px 3px}button,.file{font-size:14px;padding:9px}}
+</style>
+<main>
+<header><strong class="logo">sosho</strong><span class="tag">観測のみ　設定変更なし</span></header>
+<h1>打鍵タイミング</h1>
+<p>キーボード内で学習した結果を読み取ります。画面を閉じても観測は続きます。</p>
+<nav><button id="read" class="primary">USB で結果を読む</button><button id="save" disabled>集計を保存</button><label class="file">保存した集計を開く<input id="file" type="file" class="pick" accept=".json"></label><button id="demo">表示例</button></nav>
+<div id="status" role="status">右側を USB 接続し、DYA Studio を切断してから「USB で結果を読む」を押してください。</div>
+<section id="view" hidden></section>
+<details class="guide" open id="guide"><summary>読み取り方と結果の見方</summary>
+<ol><li>右側の通常起動中に、レイヤー3の左上に割り当てた Studio Unlock を押します。</li>
+<li>「USB で結果を読む」を押し、sosho のポートを選びます。読み取り後に自動で切断します。</li>
+<li>再起動すると学習は初期状態に戻ります。比較用に残す場合は、事前に「集計を保存」で JSON をダウンロードしてください。</li></ol>
+<p>キーの位置番号は最上段左端が 0 です。上から 12・12・12・8 キーの順で数えます。押下間隔は 15〜500 ms を対象とし、直近の変化を反映しやすい平均と、ゆっくり変化する平均を表示します。</p>
+<p>「打ち直し候補」は、直後の Backspace に続き、同じ操作で逆の判定が出た回数です。修正の意図を確定するものではありません。候補別の「判定が変わる」は変更の影響範囲、「修正と一致」は打ち直し前だけを逆の判定にできた回数です。</p>
+<p>候補別の数は新しい操作を重くした集計です。比較対象が実質 30 件以上、修正と一致する例が 3 件以上あり、他への影響が少ないときに参考候補を出します。2キー同時押しは起動後に読み取った定義の時間条件だけを比較します。</p>
+</details>
+<p class="footer">入力した文字列や打鍵履歴は保存しません。このページは外部と通信しません。</p>
+</main>
+<script>
+'use strict';
+function vi(n){let a=[];do{let b=n%128;n=Math.floor(n/128);a.push(b+(n?128:0))}while(n);return a}
+function field(k,v){return typeof v==='number'?[...vi(8*k),...vi(v)]:[...vi(8*k+2),...vi(v.length),...v]}
+function parse(a=[]){
+ let out={},i=0;
+ function num(){let n=0;for(let m=1;i<a.length&&m<=2**49;m*=128){let v=a[i++];n+=(v&127)*m;if(v<128)return n}throw Error("データが不完全です")}
+ while(i<a.length){let t=num(),k=Math.floor(t/8),v;if((t&7)===0)v=num();else if((t&7)===2){let n=num();if(i+n>a.length)throw Error('不完全な通知');v=a.slice(i,i+n);i+=n}else throw Error('未対応の通知');(out[k]??=[]).push(v)}
+ return out
+}
+const val=(a,k)=>parse(a)[k]?.[0];
+function packet(a){return new Uint8Array([171,...a.flatMap(b=>b>=171&&b<=173?[172,b]:[b]),173])}
+function unpack(fn){let a=null,esc=false;return (bytes,ts)=>{for(let b of bytes){
+ if(esc){if(a)a.push(b);esc=false;continue}
+ if(b===171){a=[];continue}if(!a)continue;
+ if(b===172)esc=true;else if(b===173){let msg=a;a=null;fn(msg,ts)}else if(a.length<8192)a.push(b);else a=null
+}}}
+const utf=b=>new TextDecoder().decode(new Uint8Array(b||[]));
+class Studio {
+ constructor(){this.fail=()=>this.calls.forEach(f=>f([]));this.id=0;this.calls=new Map();this.decode=unpack((a,t)=>this.receive(a,t))}
+ async open(port){
+  this.port=port||await navigator.serial.requestPort({filters:[{usbVendorId:0x1d50,usbProductId:0x615e}]});
+  await this.port.open({baudRate:12500,bufferSize:8192});
+  this.opened=true; this.writer=this.port.writable.getWriter();this.reader=this.port.readable.getReader();
+  this.reading=this.read();
+  let info=val(await this.rpc(3,field(1,1)),1);
+  if(utf(val(info,1)).toLowerCase()!=='sosho')throw Error('sosho を選択してください。');
+ }
+ async read(){
+  try{while(true){let {value,done}=await this.reader.read();if(done)break;this.decode(value,performance.now())}}
+  catch(e){if(!this.closing)this.fail(e)}
+  finally{this.reader.releaseLock()}
+ }
+ receive(msg,t){
+  const rr=val(msg,1);
+  if(rr){let id=val(rr,1)||0;let f=this.calls.get(id);if(f)f(rr);return}
+
+ }
+ async rpc(k,body){
+  let id=++this.id;let timer;
+  let response=new Promise((yes,no)=>{this.calls.set(id,yes);timer=setTimeout(()=>no(Error('応答がありません。DYA Studio を切断し、sosho のポート を選び直してください。')),3200)});
+  try{await this.writer.write(packet([...field(1,id),...field(k,body)]));let rr=await response;
+   if(val(rr,2))throw Error(val(val(rr,2),2)===1?'Studio のロックを解除してください。':'Studio が要求を受け付けませんでした。');
+   if(!val(rr,k))throw Error('応答形式を確認できません。');return val(rr,k)
+  }finally{clearTimeout(timer);this.calls.delete(id)}
+ }
+ async unlocked(){return val(await this.rpc(3,field(2,1)),2)===1}
+ async discover(){
+  const list=val(await this.rpc(100,field(1,[])),1);
+  const sub=(parse(list)[1]||[]).find(s=>utf(val(s,2))==='sosho__shadow');
+  if(!sub)throw Error('観測機能が見つかりません。対応する右側のファームウェアをご確認ください。');
+  this.idx=val(sub,1)||0
+ }
+ async page(page,seq=0){
+  let params=[page,seq&255,(seq>>>8)&255,(seq>>>16)&255,seq>>>24];
+  let call=val(await this.rpc(100,field(2,[...field(1,this.idx),...field(2,params)])),2);
+  if(!call||(val(call,1)||0)!==this.idx)throw Error('別の機能から応答がありました。');
+  let bytes=Uint8Array.from(val(call,2)||[]);
+  if(!bytes.length||bytes.length%4)throw Error('集計データが不完全です。');
+  let view=new DataView(bytes.buffer),a=Array.from({length:bytes.length/4},(_,i)=>view.getUint32(4*i,true));
+  if(a[0]!==1||a[2]!==page||(page&&a[1]!==seq))throw Error('集計の世代が変わりました。再取得してください。');
+  return a;
+ }
+ async snapshot(){
+  await this.discover();
+  let header=await this.page(0),rows=[];
+  if(header.length!==13||header[3]>24)throw Error('未対応の形式です。');
+  for(let i=1;i<=header[3];i++) rows.push(await this.page(i,header[1]));
+  return {header,rows};
+ }
+ async close(){
+  this.closing=true;
+  if(this.reader){try{await this.reader.cancel();await this.reading}catch{}}
+  if(this.writer)this.writer.releaseLock();
+  if(this.opened)try{await this.port.close()}catch{}
+ }
+}
+const $=id=>document.getElementById(id);
+let latest,port;
+const names={4:'レイヤー切替',5:'修飾キー',6:'Space と右親指',7:'2キー同時押し',8:'短押し・長押し'};
+function validate(data){
+ const ok=a=>Array.isArray(a)&&a.every(x=>Number.isInteger(x)&&x>=0&&x<=0xffffffff);
+ const {header:h,rows}=data;
+ if(!ok(h)||h.length!==13||h[0]!==1||h[2]!==0||h[3]>24||!Array.isArray(rows)||rows.length!==h[3])throw Error('集計形式が違います。');
+ for(const [j,r] of rows.entries()){
+  if(!ok(r)||r[0]!==1||r[1]!==h[1]||r[2]!==j+1||!names[r[3]]||r[4]>=44||r[6]<1||r[17]!== (r[3]===6?7:5)||r.length!==18+2*r[17]||r[16]>=r[17])throw Error('集計の行を読み取れません。');
+ }
+ return {header:h,rows};
+}
+const ms=x=>x?(x/16).toFixed(1)+' ms':'—';
+function title(r,i){
+ let kind=r[3],n=Math.max(1,r[6]+(i<5?i-2:0)*([6,7].includes(kind)?5:10));
+ return n+(kind===6?' ＋ '+(i===5?5:i===6?15:10):'')+' ms';
+}
+function card(r){
+ let pair=r[5]!==255, label=names[r[3]]+'　#'+r[4]+(pair?' ＋ #'+r[5]:'');
+ let result=r[16]!==2?'参考候補　'+title(r,r[16]):r[14]<30?'観測中　'+r[14]+' / 30':r[15]<3?'打ち直しの根拠が不足':'変更を支持する傾向なし';
+ let tab='';
+ for(let i=0;i<r[17];i++){
+  let count=r[18+2*i],match=r[19+2*i],rate=r[14]?Math.min(100,count/r[14]*100):0;
+  tab+='<tr class="'+(i===2?'current':i===r[16]?'best':'')+'"><td>'+title(r,i)+(i===2?'・現行':'')+'</td><td><span class="track"><i style="width:'+rate+'%"></i></span>'+count+' / '+r[14]+'</td><td>'+match+' / '+r[15]+'</td></tr>';
+ }
+ return '<article><div class="between"><h3>'+label+'</h3><span class="tag">'+result+'</span></div>'+
+ '<p>現行 '+title(r,2)+'　｜　'+(r[3]===7?'平均押下差 ':'平均保持 ')+ms(r[13])+'　｜　'+(r[3]===7?'時間内 ':r[3]===6?'数字側 ':'長押し ')+r[9]+' / '+r[7]+'</p>'+
+ '<div>比較対象 '+r[8]+' 件　除外 '+r[12]+' 件　直後の削除 '+r[10]+' 件　打ち直し候補 '+r[11]+' 件</div>'+
+ '<details '+(r[3]===6||r[16]!==2?'open':'')+'><summary>候補ごとの比較</summary><div class="scroll"><table><thead><tr><th>判定時間</th><th>判定が変わる</th><th>修正と一致</th></tr></thead><tbody>'+tab+'</tbody></table></div></details></article>';
+}
+function message(text,warn=false){$('status').textContent=text;$('status').className=warn?'warn':''}
+function show(data,source,demo=false){
+ const {header:h,rows}=validate(data);latest=demo?null:{header:h,rows};
+ let metric=(key,v)=>'<div><small>'+key+'</small><b>'+v+'</b></div>';
+ let list=rows.slice().sort((a,b)=>(b[16]!==2)-(a[16]!==2)||(b[3]===6)-(a[3]===6)||b[8]-a[8]);
+ $('view').innerHTML='<div class="metrics">'+metric('総打鍵数',h[4].toLocaleString())+metric('直近の押下間隔',ms(h[7]))+metric('長期の押下間隔',ms(h[8]))+metric('打ち直し候補',rows.reduce((n,r)=>n+r[11],0))+'</div>'+
+ '<p class="footer">起動後 '+Math.floor(h[12]/60)+' 分　有効な押下間隔 '+h[5]+' 件　打鍵の重なり '+h[6]+' 件　同時押し定義 '+h[11]+' 組　キューあふれ '+h[9]+' 回　集計対象外 '+h[10]+' 件</p>'+
+ '<h2>操作ごとの学習結果</h2>'+(list.map(card).join('')||'<p>まだ対象の操作がありません。普段どおり入力してから、もう一度読み取ってください。</p>');
+ $('view').hidden=false;$('guide').open=false;$('save').disabled=demo;
+ message(source+(h[9]?'　観測の一部が欠けています。':''),demo||!!h[9]);
+}
+$('read').onclick=async()=>{
+ if(!navigator.serial)return message('PC 版の Chrome、Edge または Vivaldi で開いてください。',true);
+ let s=new Studio();
+ for(let id of ['read','demo','file','save'])$(id).disabled=true;
+ message('読み取り中…　キーボードのポートを選んでください。');
+ try{
+  await s.open(port);port=s.port;
+  if(!await s.unlocked())throw Error('Studio がロック中です。レイヤー3の左上で解除して、もう一度読み取ってください。');
+  let data=await s.snapshot();
+  show(data,'実機から取得　'+new Date().toLocaleString('ja-JP')+'　再取得すると最新の結果に更新します。');
+ }catch(e){
+  port=null;
+  message((e.name==='NotFoundError'?'ポートの選択をキャンセルしました。':e.name==='NetworkError'?'他のアプリがポートを使用していないか確認してください。':e.message)+(!$('view').hidden?'　以下は前回の表示です。':''),true);
+ }finally{
+  await s.close();for(let id of ['read','demo','file'])$(id).disabled=false;$('save').disabled=!latest;
+ }
+};
+$('save').onclick=()=>{
+ if(!latest)return;
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(latest)],{type:'application/json'}));
+ a.download='sosho-shadow-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+};
+$('file').onchange=async e=>{
+ try{const f=e.target.files[0];if(!f)return;if(f.size>65536)throw Error('size');
+ show(JSON.parse(await f.text()),'保存済みの集計　'+f.name)}
+ catch{message('保存した集計ファイルを開けませんでした。',true)}finally{e.target.value=''}
+};
+$('demo').onclick=()=>show({header:[1,1,0,3,1850,1400,511,1512,1752,0,0,4,1200],rows:[
+ [1,1,1,6,38,41,135,64,60,34,6,4,4,2032,60,4,1,7,14,3,6,3,0,0,5,0,8,0,2,0,3,1],
+ [1,1,2,5,29,255,200,48,39,13,2,1,9,1888,39,1,2,5,6,0,2,0,0,0,3,1,4,1],
+ [1,1,3,7,19,20,50,15,15,9,1,0,0,723,15,0,2,5,2,0,1,0,0,0,1,0,2,0]
+]},'表示例　架空のデータです。実機からは読み取っていません。',true);
+</script></html>

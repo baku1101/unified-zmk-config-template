@@ -1,5 +1,10 @@
 from pathlib import Path
-import hashlib, struct
+import hashlib, struct, subprocess
+
+test = Path(__file__).resolve().parent / "tests/test_shadow.c"
+subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(test),
+                "-o", "shadow-test"], check=True)
+subprocess.run(["./shadow-test"], check=True)
 
 for side in ("R_trackball", "L_trackpad"):
     build = Path(f"build_{side}/zephyr")
@@ -38,7 +43,7 @@ for side in ("R_trackball", "L_trackpad"):
     data = b"".join(image[i+32:i+288] for i in range(0, len(image), 512))
     assert (b"sosho__shadow\x00" in data) == side.startswith("R")
     if side.startswith("R"):
-        symbols = (build / "zephyr.elf").read_bytes()
+        symbols = (build / "zmk.elf").read_bytes()
         for sym in ("sosho_position", "sosho_erase", "sosho_decision"):
             assert sym.encode() + b"\x00" in symbols, sym
     assert image and len(image) % 512 == 0
