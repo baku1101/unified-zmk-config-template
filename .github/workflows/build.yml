@@ -1,6 +1,53 @@
 name: Build ZMK firmware
-on: [push, pull_request, workflow_dispatch]
-
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
-  build:
-    uses: zmkfirmware/zmk/.github/workflows/build-user-config.yml@main
+  firmware:
+    runs-on: ubuntu-latest
+    container: zmkfirmware/zmk-build-arm:stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned firmware dependencies
+        run: |
+          mkdir work
+          cp -R config work/config
+          cd work
+          west init -l config
+          west update --narrow --fetch-opt=--filter=tree:0
+          west zephyr-export
+          git -C zmk apply ../../sosho.patch
+      - name: Test host switching, motion and thumb key
+        run: |
+          cd work
+          python3 ../tests/extract.py zmk
+          gcc -std=c11 -I. ../tests/test_motion.c -o motion-test
+          gcc -std=c11 -I. ../tests/test_active_profile.c -o profile-test
+          ./motion-test
+          ./profile-test
+      - name: Build right and left
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd work
+          mkdir firmware
+          status=0
+          for side in R_trackball L_trackpad; do
+            options=()
+            if [[ $side == R* ]]; then options=(-S studio-rpc-usb-uart); fi
+            if west build -s zmk/app -d "build_$side" -b xiao_ble//zmk "${options[@]}" -- -DZMK_CONFIG="$PWD/config" -DSHIELD="sosho_$side rgbled_adapter" -DZMK_EXTRA_MODULES="$GITHUB_WORKSPACE"; then
+              cp "build_$side/zephyr/zmk.uf2" "firmware/sosho_$side.uf2"
+            else
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Verify images
+        run: cd work && python3 ../verify.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sosho-firmware
+          path: work/firmware/*.uf2
+          if-no-files-found: error

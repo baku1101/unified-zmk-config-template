@@ -35,3 +35,21 @@ config SPI
     default y
 
 endif
+config ZMK_BLE_ACTIVE_PROFILE_ONLY
+    bool "Connect only to the selected Bluetooth host profile"
+    depends on !ZMK_SPLIT || ZMK_SPLIT_ROLE_CENTRAL
+    select BT_FILTER_ACCEPT_LIST
+    help
+      Disconnect inactive hosts without deleting their bonds. Advertise to
+      the selected saved host only, or allow a new host to pair when the
+      selected profile is empty. Split peripheral connections are unaffected.
+
+config ZMK_BLE_ACTIVE_PROFILE_RECONNECT_INTERVAL_MS
+    int "Refresh advertising for a disconnected selected host (milliseconds)"
+    depends on ZMK_BLE_ACTIVE_PROFILE_ONLY
+    default 5000
+    range 1000 60000
+    help
+      Restart advertising periodically when the selected saved host has not
+      connected. This recovers stalled connection establishment without
+      clearing the bond. Connected hosts and new pairing sessions are unaffected.

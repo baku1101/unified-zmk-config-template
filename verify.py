@@ -1,0 +1,30 @@
+from pathlib import Path
+import hashlib, struct
+
+for side in ("R_trackball", "L_trackpad"):
+    build = Path(f"build_{side}/zephyr")
+    config = (build / ".config").read_text().splitlines()
+    assert "CONFIG_ZMK_SETTINGS_RESET_ON_START=y" not in config
+    assert "CONFIG_ZMK_BLE_CLEAR_BONDS_ON_START=y" not in config
+    assert "CONFIG_FLASH_LOAD_OFFSET=0x27000" in config
+    if side.startswith("R"):
+        for key in ("STUDIO_LOCKING", "STUDIO_TRANSPORT_BLE", "STUDIO_TRANSPORT_UART",
+                    "BLE_ACTIVE_PROFILE_ONLY", "RUNTIME_SENSOR_ROTATE_STUDIO_RPC",
+                    "RUNTIME_COMBO_STUDIO_RPC", "RUNTIME_MACRO_STUDIO_RPC",
+                    "BEHAVIOR_LOCAL_ID_TYPE_SETTINGS_TABLE", "PMW3610_STUDIO_RPC"):
+            assert f"CONFIG_ZMK_{key}=y" in config, key
+        dts = (build / "zephyr.dts").read_text()
+        assert dts.count("sensor-bindings =") == 6, "Missing per-layer dial bindings"
+        assert 'flavor = "hold-preferred"' in dts and "sosho_num" in dts
+    else:
+        assert "CONFIG_INPUT_PINNACLE=y" in config
+    image = Path(f"firmware/sosho_{side}.uf2").read_bytes()
+    assert image and len(image) % 512 == 0
+    for index in range(len(image) // 512):
+        off = index * 512
+        a,b,flags,addr,size,n,total,family = struct.unpack_from("<8I",image,off)
+        assert (a,b,family) == (0x0a324655,0x9e5d5157,0xada52840)
+        assert struct.unpack_from("<I",image,off+508)[0] == 0x0ab16f30
+        assert n == index and total * 512 == len(image)
+        assert size == 256 and 0x27000 <= addr and addr + size <= 0xec000
+    print(side, len(image), hashlib.sha256(image).hexdigest(), "verified")

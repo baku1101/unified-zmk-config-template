@@ -1,17 +1,57 @@
+#define SOSHO_CENTRAL 1
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+#include <input/processors/runtime-input-processor.dtsi>
+
 #include "sosho_R.dtsi"
+
+/ {
+    trackball_runtime_input_processor: trackball_runtime_input_processor {
+        compatible = "zmk,input-processor-runtime";
+        processor-label = "trkball";
+        type = <INPUT_EV_REL>;
+        x-codes = <INPUT_REL_X>;
+        y-codes = <INPUT_REL_Y>;
+        scale-multiplier = <1>;
+        scale-divisor = <1>;
+        rotation-degrees = <0>;
+        track-remainders;
+        x-invert;
+        y-invert;
+        temp-layer-transparent-behavior = <&trans>;
+        temp-layer-kp-behavior = <&kp>;
+        temp-layer-keep-keycodes = <LEFT_CONTROL LEFT_SHIFT LEFT_ALT LEFT_GUI RIGHT_CONTROL RIGHT_SHIFT RIGHT_ALT RIGHT_GUI>;
+        #input-processor-cells = <0>;
+    };
+
+    trackpad_runtime_input_processor: trackpad_runtime_input_processor {
+        compatible = "zmk,input-processor-runtime";
+        processor-label = "trkpad";
+        type = <INPUT_EV_REL>;
+        x-codes = <INPUT_REL_X>;
+        y-codes = <INPUT_REL_Y>;
+        scale-multiplier = <1>;
+        scale-divisor = <1>;
+        rotation-degrees = <0>;
+        track-remainders;
+        temp-layer-transparent-behavior = <&trans>;
+        temp-layer-kp-behavior = <&kp>;
+        temp-layer-keep-keycodes = <LEFT_CONTROL LEFT_SHIFT LEFT_ALT LEFT_GUI RIGHT_CONTROL RIGHT_SHIFT RIGHT_ALT RIGHT_GUI>;
+        #input-processor-cells = <0>;
+    };
+};
 
 &spi1 { status = "okay"; };
 &trackball { status = "okay"; };
 &trackball_listener {
 	status = "okay";
-	input-processors = <&zip_xy_transform (INPUT_TRANSFORM_X_INVERT | INPUT_TRANSFORM_Y_INVERT)>;
+	input-processors = <&trackball_runtime_input_processor>;
 };
 
 &glidepoint_split { status = "okay"; };
 &glidepoint_split_listener {
     status = "okay";
-/* input-processors = <&zip_xy_scaler 2 1>; */
+    input-processors = <&trackpad_runtime_input_processor>;
 };
 
-&trackball_split { status = "okay"; };
-&trackball_split_listener { status = "okay"; };
+&trackball_split { status = "disabled"; };
+&trackball_split_listener { status = "disabled"; };

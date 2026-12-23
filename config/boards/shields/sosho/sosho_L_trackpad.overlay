@@ -3,7 +3,10 @@
 &spi0 { status = "okay"; };
 &glidepoint {
     status = "okay";
-    invert-x;
+    x-invert;
+};
+&glidepoint_listener {
+    status = "okay";
 };
 &glidepoint_split {
     status = "okay";

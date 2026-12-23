@@ -1,0 +1,564 @@
+--- a/app/src/ble.c
++++ b/app/src/ble.c
+@@ -63,6 +63,83 @@
+ static uint8_t active_profile;
+ static bool directed_advertising_enabled = false;
+ 
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++static bool profiles_loaded;
++static bt_addr_le_t advertised_peer;
++static atomic_t advertising_restart;
++/* Try fast discovery once on boot, a real disconnect, or manual BT_SEL.
++ * The periodic fallback must not keep the radio in the fast mode forever. */
++static atomic_t fast_discovery = ATOMIC_INIT(1);
++static struct k_spinlock pairing_lock;
++static struct bt_conn *pairing_conn;
++static uint8_t pairing_profile;
++
++/* Hold at most one unbonded host while an empty profile is being paired. */
++static bool pairing_connection_matches(struct bt_conn *conn) {
++    k_spinlock_key_t key = k_spin_lock(&pairing_lock);
++    bool matches = pairing_conn == conn && pairing_profile == active_profile;
++    k_spin_unlock(&pairing_lock, key);
++    return matches;
++}
++
++static void release_pairing_connection(struct bt_conn *conn) {
++    k_spinlock_key_t key = k_spin_lock(&pairing_lock);
++    struct bt_conn *old = NULL;
++    if (!conn || pairing_conn == conn) {
++        old = pairing_conn;
++        pairing_conn = NULL;
++    }
++    k_spin_unlock(&pairing_lock, key);
++    if (old) {
++        bt_conn_unref(old);
++    }
++}
++
++static bool has_pairing_connection(void) {
++    k_spinlock_key_t key = k_spin_lock(&pairing_lock);
++    bool pending = pairing_conn && pairing_profile == active_profile;
++    k_spin_unlock(&pairing_lock, key);
++    return pending;
++}
++
++static bool selected_host_allowed(struct bt_conn *conn, bool claim_empty_profile) {
++    const bt_addr_le_t *peer = bt_conn_get_dst(conn);
++    if (!profiles_loaded) {
++        return false;
++    }
++    if (!zmk_ble_active_profile_is_open()) {
++        return bt_addr_le_eq(peer, zmk_ble_active_profile_addr());
++    }
++    /* A saved but inactive host must not occupy an empty pairing profile. */
++    if (zmk_ble_profile_index(peer) >= 0) {
++        return false;
++    }
++    k_spinlock_key_t key = k_spin_lock(&pairing_lock);
++    if (claim_empty_profile && !pairing_conn) {
++        pairing_conn = bt_conn_ref(conn);
++        pairing_profile = active_profile;
++    }
++    bool allowed = pairing_conn == conn && pairing_profile == active_profile;
++    k_spin_unlock(&pairing_lock, key);
++    return allowed;
++}
++
++static void disconnect_inactive_host(struct bt_conn *conn, void *unused) {
++    struct bt_conn_info info;
++    if (bt_conn_get_info(conn, &info) || info.type != BT_CONN_TYPE_LE ||
++        info.role != BT_CONN_ROLE_PERIPHERAL || info.state != BT_CONN_STATE_CONNECTED) {
++        return;
++    }
++    if (!selected_host_allowed(conn, false)) {
++        /* Preserve all bonds, including the link between keyboard halves. */
++        int err = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
++        if (err && err != -ENOTCONN) {
++            LOG_WRN("Failed to disconnect inactive host (%d)", err);
++        }
++    }
++}
++#endif
++
+ #define DEVICE_NAME CONFIG_BT_DEVICE_NAME
+ #define DEVICE_NAME_LEN (sizeof(DEVICE_NAME) - 1)
+ 
+@@ -77,6 +154,35 @@
+                   BT_UUID_16_ENCODE(BT_UUID_BAS_VAL)                        /* Battery Service */
+                   ),
+ };
++
++static int start_connectable_advertising(void) {
++    struct bt_le_adv_param params = *ZMK_ADV_CONN_NAME;
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    bt_addr_le_t peer = *zmk_ble_active_profile_addr();
++    int err = bt_le_filter_accept_list_clear();
++    if (err) {
++        return err;
++    }
++    if (!bt_addr_le_eq(&peer, BT_ADDR_LE_ANY)) {
++        err = bt_le_filter_accept_list_add(&peer);
++        if (err) {
++            return err;
++        }
++        params.options |= BT_LE_ADV_OPT_FILTER_CONN;
++        if (!zmk_ble_active_profile_is_connected() && atomic_set(&fast_discovery, 0)) {
++            params.interval_min = BT_GAP_ADV_FAST_INT_MIN_1;
++            params.interval_max = BT_GAP_ADV_FAST_INT_MAX_1;
++        }
++    }
++#endif
++    int err_adv = bt_le_adv_start(&params, zmk_ble_ad, ARRAY_SIZE(zmk_ble_ad), NULL, 0);
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    if (!err_adv) {
++        advertised_peer = peer;
++    }
++#endif
++    return err_adv;
++}
+ 
+ #if IS_ENABLED(CONFIG_ZMK_SPLIT_BLE) && IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+ 
+@@ -168,21 +274,42 @@
+     advertising_status = ZMK_ADV_DIR;
+ 
+ #define CHECKED_OPEN_ADV()                                                                         \
+-    err = bt_le_adv_start(ZMK_ADV_CONN_NAME, zmk_ble_ad, ARRAY_SIZE(zmk_ble_ad), NULL, 0);         \
++    err = start_connectable_advertising();                                                      \
+     if (err) {                                                                                     \
+         LOG_ERR("Advertising failed to start (err %d)", err);                                      \
+         return err;                                                                                \
+     }                                                                                              \
+     advertising_status = ZMK_ADV_CONN;
+ 
+-int update_advertising(void) {
++static int update_advertising_now(void) {
+     int err = 0;
+     bt_addr_le_t *addr;
+     struct bt_conn *conn;
+     enum advertising_type desired_adv = ZMK_ADV_NONE;
+ 
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    if (!profiles_loaded || !bt_is_ready()) {
++        return -EAGAIN;
++    }
++    /* A profile change can leave the advertising type unchanged. Its accept
++     * list still has to change, and can only be edited while advertising stops.
++     */
++    bool restart = atomic_set(&advertising_restart, 0) ||
++                   !bt_addr_le_eq(&advertised_peer, zmk_ble_active_profile_addr());
++    if (restart && advertising_status != ZMK_ADV_NONE) {
++        CHECKED_ADV_STOP();
++    }
++    bt_conn_foreach(BT_CONN_TYPE_LE, disconnect_inactive_host, NULL);
++#endif
++
+     if (zmk_ble_active_profile_is_open()) {
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++        if (!has_pairing_connection()) {
++            desired_adv = ZMK_ADV_CONN;
++        }
++#else
+         desired_adv = ZMK_ADV_CONN;
++#endif
+     } else if (!zmk_ble_active_profile_is_connected()) {
+         desired_adv = ZMK_ADV_CONN;
+         // Need to fix directed advertising for privacy centrals. See
+@@ -222,9 +349,46 @@
+     return 0;
+ };
+ 
+-static void update_advertising_callback(struct k_work *work) { update_advertising(); }
++int update_advertising(void);
++
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++static void retry_advertising_callback(struct k_work *work) {
++    if (!zmk_ble_active_profile_is_open() && !zmk_ble_active_profile_is_connected()) {
++        atomic_set(&advertising_restart, 1);
++    }
++    update_advertising();
++}
++K_WORK_DELAYABLE_DEFINE(advertising_retry_work, retry_advertising_callback);
++#endif
++
++static void update_advertising_callback(struct k_work *work) {
++    int err = update_advertising_now();
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    if (err) {
++        k_work_reschedule(&advertising_retry_work, K_MSEC(100));
++    } else if (advertising_status == ZMK_ADV_CONN && !zmk_ble_active_profile_is_open() &&
++               !zmk_ble_active_profile_is_connected()) {
++        k_work_reschedule(&advertising_retry_work,
++                          K_MSEC(CONFIG_ZMK_BLE_ACTIVE_PROFILE_RECONNECT_INTERVAL_MS));
++    } else {
++        k_work_cancel_delayable(&advertising_retry_work);
++    }
++#else
++    ARG_UNUSED(err);
++#endif
++}
+ 
+ K_WORK_DEFINE(update_advertising_work, update_advertising_callback);
++
++int update_advertising(void) {
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    /* Serialize controller/accept-list changes, including rapid BT_SEL presses. */
++    k_work_submit(&update_advertising_work);
++    return 0;
++#else
++    return update_advertising_now();
++#endif
++}
+ 
+ static void clear_profile_bond(uint8_t profile) {
+     if (bt_addr_le_cmp(&profiles[profile].peer, BT_ADDR_LE_ANY)) {
+@@ -236,6 +400,9 @@
+ void zmk_ble_clear_bonds(void) {
+     LOG_DBG("zmk_ble_clear_bonds()");
+ 
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    release_pairing_connection(NULL);
++#endif
+     clear_profile_bond(active_profile);
+     update_advertising();
+ };
+@@ -243,6 +410,9 @@
+ void zmk_ble_clear_all_bonds(void) {
+     LOG_DBG("zmk_ble_clear_all_bonds()");
+ 
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    release_pairing_connection(NULL);
++#endif
+     // Unpair all profiles
+     for (int i = 0; i < ZMK_BLE_PROFILE_COUNT; i++) {
+         clear_profile_bond(i);
+@@ -294,10 +464,31 @@
+ 
+     LOG_DBG("profile %d", index);
+     if (active_profile == index) {
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++        if (!zmk_ble_active_profile_is_connected()) {
++            atomic_set(&fast_discovery, 1);
++            atomic_set(&advertising_restart, 1);
++            update_advertising();
++        }
++#endif
+         return 0;
+     }
+ 
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    /* Invalidate an in-flight pairing before selecting a different profile. */
++    k_spinlock_key_t key = k_spin_lock(&pairing_lock);
++    struct bt_conn *old_pairing_conn = pairing_conn;
++    pairing_conn = NULL;
+     active_profile = index;
++    k_spin_unlock(&pairing_lock, key);
++    if (old_pairing_conn) {
++        bt_conn_unref(old_pairing_conn);
++    }
++    atomic_set(&fast_discovery, 1);
++    atomic_set(&advertising_restart, 1);
++#else
++    active_profile = index;
++#endif
+     ble_save_profile();
+ 
+     update_advertising();
+@@ -366,6 +557,9 @@
+         LOG_ERR("Failed to set new device name (err %d)", err);
+         return err;
+     }
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    atomic_set(&advertising_restart, 1);
++#else
+     if (advertising_status == ZMK_ADV_CONN) {
+         // Stop current advertising so it can restart with new name
+         err = bt_le_adv_stop();
+@@ -375,6 +569,7 @@
+             return err;
+         }
+     }
++#endif
+     return update_advertising();
+ }
+ 
+@@ -518,7 +713,11 @@
+     }
+ 
+     bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    atomic_set(&advertising_restart, 1);
++#else
+     advertising_status = ZMK_ADV_NONE;
++#endif
+ 
+     if (err) {
+         LOG_WRN("Failed to connect to %s (%u)", addr, err);
+@@ -528,6 +727,13 @@
+ 
+     LOG_DBG("Connected %s", addr);
+ 
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    if (!selected_host_allowed(conn, true)) {
++        bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
++        update_advertising();
++        return;
++    }
++#endif
+     update_advertising();
+ 
+     if (is_conn_active_profile(conn)) {
+@@ -551,6 +757,13 @@
+         return;
+     }
+ 
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    release_pairing_connection(conn);
++    if (is_conn_active_profile(conn)) {
++        atomic_set(&fast_discovery, 1);
++    }
++    atomic_set(&advertising_restart, 1);
++#endif
+     // We need to do this in a work callback, otherwise the advertising update will still see the
+     // connection for a profile as active, and not start advertising yet.
+     k_work_submit(&update_advertising_work);
+@@ -628,6 +841,10 @@
+ #endif
+ 
+     LOG_DBG("Pairing cancelled: %s", addr);
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    release_pairing_connection(conn);
++    update_advertising();
++#endif
+ }
+ 
+ static bool pairing_allowed_for_current_profile(struct bt_conn *conn) {
+@@ -642,6 +859,11 @@
+     bt_conn_get_info(conn, &info);
+ 
+     LOG_DBG("role %d, open? %s", info.role, zmk_ble_active_profile_is_open() ? "yes" : "no");
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    if (info.role == BT_CONN_ROLE_PERIPHERAL && !selected_host_allowed(conn, false)) {
++        return BT_SECURITY_ERR_PAIR_NOT_ALLOWED;
++    }
++#endif
+     if (info.role == BT_CONN_ROLE_PERIPHERAL && !pairing_allowed_for_current_profile(conn)) {
+         LOG_WRN("Rejecting pairing request to taken profile %d", active_profile);
+         return BT_SECURITY_ERR_PAIR_NOT_ALLOWED;
+@@ -653,6 +875,7 @@
+ static void auth_pairing_complete(struct bt_conn *conn, bool bonded) {
+     struct bt_conn_info info;
+     char addr[BT_ADDR_LE_STR_LEN];
++    const uint8_t completed_profile = active_profile;
+     const bt_addr_le_t *dst = bt_conn_get_dst(conn);
+ 
+     bt_addr_le_to_str(dst, addr, sizeof(addr));
+@@ -663,15 +886,43 @@
+         return;
+     }
+ 
+-    if (!pairing_allowed_for_current_profile(conn)) {
++    bool allowed = pairing_allowed_for_current_profile(conn);
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    allowed = allowed && selected_host_allowed(conn, false);
++#endif
++    if (!allowed) {
+         LOG_ERR("Pairing completed but current profile is not open: %s", addr);
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++        /* A late pairing result must not erase another saved profile's bond. */
++        if (zmk_ble_profile_index(dst) < 0) {
++            bt_unpair(BT_ID_DEFAULT, dst);
++        }
++        release_pairing_connection(conn);
++        bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
++        update_advertising();
++#else
+         bt_unpair(BT_ID_DEFAULT, dst);
++#endif
+         return;
+     }
+ 
+-    set_profile_address(active_profile, dst);
++    /* A concurrent BT_SEL must not redirect this pairing into a different slot. */
++    set_profile_address(completed_profile, dst);
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    release_pairing_connection(conn);
++#endif
+     update_advertising();
+ };
++
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++static void auth_pairing_failed(struct bt_conn *conn, enum bt_security_err reason) {
++    if (pairing_connection_matches(conn)) {
++        release_pairing_connection(conn);
++        bt_conn_disconnect(conn, BT_HCI_ERR_AUTH_FAIL);
++        update_advertising();
++    }
++}
++#endif
+ 
+ static struct bt_conn_auth_cb zmk_ble_auth_cb_display = {
+     .pairing_accept = auth_pairing_accept,
+@@ -685,6 +936,9 @@
+ 
+ static struct bt_conn_auth_info_cb zmk_ble_auth_info_cb_display = {
+     .pairing_complete = auth_pairing_complete,
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    .pairing_failed = auth_pairing_failed,
++#endif
+ };
+ 
+ static void zmk_ble_ready(int err) {
+@@ -732,6 +986,9 @@
+     bt_conn_auth_cb_register(&zmk_ble_auth_cb_display);
+     bt_conn_auth_info_cb_register(&zmk_ble_auth_info_cb_display);
+ 
++#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
++    profiles_loaded = true;
++#endif
+     zmk_ble_ready(0);
+ 
+     return 0;
+--- a/app/src/hog.c
++++ b/app/src/hog.c
+@@ -410,52 +410,87 @@
+ 
+ #if IS_ENABLED(CONFIG_ZMK_POINTING)
+ 
+-K_MSGQ_DEFINE(zmk_hog_mouse_msgq, sizeof(struct zmk_hid_mouse_report_body),
++/* Consolidate only adjacent motion already waiting for BLE. Never combine across
++ * clicks, wheel events, direction reversals or a change of host. No timer delay. */
++struct queued_mouse {
++    struct zmk_hid_mouse_report_body body;
++    uint8_t profile;
++};
++
++static bool merge_motion(struct queued_mouse *a, const struct queued_mouse *b) {
++    if (a->profile != b->profile || a->body.buttons != b->body.buttons ||
++        a->body.d_scroll_x || a->body.d_scroll_y || b->body.d_scroll_x || b->body.d_scroll_y ||
++        (!a->body.d_x && !a->body.d_y) || (!b->body.d_x && !b->body.d_y) ||
++        (int32_t)a->body.d_x * b->body.d_x < 0 || (int32_t)a->body.d_y * b->body.d_y < 0) {
++        return false;
++    }
++    int32_t x = (int32_t)a->body.d_x + b->body.d_x;
++    int32_t y = (int32_t)a->body.d_y + b->body.d_y;
++    if (x < INT16_MIN || x > INT16_MAX || y < INT16_MIN || y > INT16_MAX) {
++        return false;
++    }
++    a->body.d_x = x;
++    a->body.d_y = y;
++    return true;
++}
++
++K_MSGQ_DEFINE(zmk_hog_mouse_msgq, sizeof(struct queued_mouse),
+               CONFIG_ZMK_BLE_MOUSE_REPORT_QUEUE_SIZE, 4);
+ 
+ void send_mouse_report_callback(struct k_work *work) {
+-    struct zmk_hid_mouse_report_body report;
+-    while (k_msgq_get(&zmk_hog_mouse_msgq, &report, K_NO_WAIT) == 0) {
++    struct queued_mouse current, next;
++    bool pending = k_msgq_get(&zmk_hog_mouse_msgq, &current, K_NO_WAIT) == 0;
++    while (pending) {
++        pending = false;
++        for (int i = 1; i < CONFIG_ZMK_BLE_MOUSE_REPORT_QUEUE_SIZE; i++) {
++            if (k_msgq_get(&zmk_hog_mouse_msgq, &next, K_NO_WAIT)) {
++                break;
++            }
++            if (!merge_motion(&current, &next)) {
++                pending = true;
++                break;
++            }
++        }
+         struct bt_conn *conn = zmk_ble_active_profile_conn();
+-        if (conn == NULL) {
+-            return;
+-        }
+-
+-        struct bt_gatt_notify_params notify_params = {
+-            .attr = &hog_svc.attrs[13],
+-            .data = &report,
+-            .len = sizeof(report),
+-        };
+-
+-        int err = bt_gatt_notify_cb(conn, &notify_params);
+-        if (err == -EPERM) {
+-            bt_conn_set_security(conn, BT_SECURITY_L2);
+-        } else if (err) {
+-            LOG_DBG("Error notifying %d", err);
+-        }
+-
+-        bt_conn_unref(conn);
+-    }
+-};
++        if (conn) {
++            if (current.profile == zmk_ble_active_profile_index()) {
++                struct bt_gatt_notify_params params = {
++                    .attr = &hog_svc.attrs[13],
++                    .data = &current.body,
++                    .len = sizeof(current.body),
++                };
++                int err = bt_gatt_notify_cb(conn, &params);
++                if (err == -EPERM) {
++                    bt_conn_set_security(conn, BT_SECURITY_L2);
++                } else if (err) {
++                    LOG_DBG("Mouse notify failed (%d)", err);
++                }
++            }
++            bt_conn_unref(conn);
++        }
++        if (pending) {
++            current = next;
++        } else {
++            pending = k_msgq_get(&zmk_hog_mouse_msgq, &current, K_NO_WAIT) == 0;
++        }
++    }
++}
++
+ 
+ K_WORK_DEFINE(hog_mouse_work, send_mouse_report_callback);
+ 
+ int zmk_hog_send_mouse_report(struct zmk_hid_mouse_report_body *report) {
+-    int err = k_msgq_put(&zmk_hog_mouse_msgq, report, K_MSEC(100));
++    struct queued_mouse item = {.body = *report, .profile = zmk_ble_active_profile_index()};
++    int err = k_msgq_put(&zmk_hog_mouse_msgq, &item, K_MSEC(8));
+     if (err) {
+-        switch (err) {
+-        case -EAGAIN: {
+-            LOG_WRN("Consumer message queue full, popping first message and queueing again");
+-            struct zmk_hid_mouse_report_body discarded_report;
+-            k_msgq_get(&zmk_hog_mouse_msgq, &discarded_report, K_NO_WAIT);
+-            return zmk_hog_send_mouse_report(report);
+-        }
+-        default:
+-            LOG_WRN("Failed to queue mouse report to send (%d)", err);
++        /* Keep the latest button state. Bound the time spent by the input thread. */
++        struct queued_mouse discarded;
++        k_msgq_get(&zmk_hog_mouse_msgq, &discarded, K_NO_WAIT);
++        err = k_msgq_put(&zmk_hog_mouse_msgq, &item, K_NO_WAIT);
++        if (err) {
+             return err;
+         }
+     }
+-
+     k_work_submit_to_queue(&hog_work_q, &hog_mouse_work);
+ 
+     return 0;
+--- a/app/src/behaviors/behavior_hold_tap.c
++++ b/app/src/behaviors/behavior_hold_tap.c
+@@ -609,6 +609,15 @@
+                                        struct zmk_behavior_binding_event event) {
+     const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
+     const struct behavior_hold_tap_config *cfg = dev->config;
++
++    /* Match Studio's existing Layer-Tap + Space on the left thumb, including
++     * a user-renumbered layer. Keep all other Layer-Taps unchanged. */
++#if DT_NODE_EXISTS(DT_NODELABEL(sosho_num)) && DT_NODE_EXISTS(DT_NODELABEL(lt))
++    if (event.position == 39 && binding->param2 == SPACE &&
++        dev == DEVICE_DT_GET(DT_NODELABEL(lt))) {
++        cfg = DEVICE_DT_GET(DT_NODELABEL(sosho_num))->config;
++    }
++#endif
+ 
+     if (undecided_hold_tap != NULL) {
+         LOG_DBG("ERROR another hold-tap behavior is undecided.");

@@ -1,0 +1,5 @@
+*.patch text eol=lf -whitespace
+*.py text eol=lf
+*.conf text eol=lf
+*.keymap text eol=lf
+*.overlay text eol=lf
