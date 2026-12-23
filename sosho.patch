@@ -578,9 +578,9 @@
 +        return false;
 +    }
 +
-+    // Earlier of Space-down + 125 ms and first Enter-up + 10 ms.
++    // Earlier of Space-down + 135 ms and first Enter-up + 10 ms.
 +    // A third key or a repeat must never postpone an existing decision.
-+    int64_t deadline = ht->thumb_deadline ? ht->thumb_deadline : ht->timestamp + 125;
++    int64_t deadline = ht->thumb_deadline ? ht->thumb_deadline : ht->timestamp + 135;
 +    if (ev->position == 41 && !ev->state && ev->timestamp + 10 < deadline) {
 +        deadline = ev->timestamp + 10;
 +    }

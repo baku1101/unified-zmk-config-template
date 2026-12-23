@@ -81,11 +81,11 @@ static int number_layer(int ed, int eu, int su) {
     if (ed<0 || ed>=su) return 0;
     struct active_hold_tap ht = {STATUS_UNDECIDED,&number_config,41,38,SPACE,1000,0,0};
     assert(thumb_event(&ht,41,true,ed));
-    if (ed<125) {
-        assert(ht.status==STATUS_UNDECIDED && ht.work==1125);
-        if (eu<su && eu<125) {
+    if (ed<135) {
+        assert(ht.status==STATUS_UNDECIDED && ht.work==1135);
+        if (eu<su && eu<135) {
             assert(thumb_event(&ht,41,false,eu));
-            assert(ht.work==1000+(eu+10<125 ? eu+10 : 125));
+            assert(ht.work==1000+(eu+10<135 ? eu+10 : 135));
         }
         if (sosho_thumb_expired(&ht,1000+su)) decide_hold_tap(&ht,HT_TIMER_EVENT);
         decide_hold_tap(&ht,HT_KEY_UP);
@@ -94,8 +94,10 @@ static int number_layer(int ed, int eu, int su) {
 }
 static void test_thumb(void) {
     assert(!number_layer(30,90,99) && number_layer(30,90,100));
-    assert(!number_layer(60,150,124) && number_layer(60,150,125));
-    assert(!number_layer(60,120,124) && number_layer(60,120,125));
+    assert(!number_layer(60,150,134) && number_layer(60,150,135));
+    assert(!number_layer(60,130,134) && number_layer(60,130,135));
+    assert(!number_layer(60,120,129) && number_layer(60,120,130));
+    assert(!number_layer(60,150,125) && number_layer(135,165,150));
     assert(number_layer(130,165,150) && !number_layer(160,200,90));
     assert(!number_layer(-30,70,80));
     struct active_hold_tap ht={STATUS_UNDECIDED,&number_config,41,39,SPACE,1000,0,0};
@@ -110,7 +112,7 @@ static void test_thumb(void) {
         ht.position_of_first_other_key_pressed=pos;
         assert(!thumb_event(&ht,pos,true,20));
     }
-    puts("PASS 125 ms and 10 ms boundaries, repeated thumb, other bindings and positions");
+    puts("PASS 135 ms and 10 ms boundaries, repeated thumb, other bindings and positions");
 }
 int main(int argc, char **argv){
     if (argc==2 && !strcmp(argv[1],"--replay")) {
