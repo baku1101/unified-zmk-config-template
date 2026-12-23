@@ -24,13 +24,13 @@ td:first-child,th:first-child{text-align:left}tr.current{background:#f1f5f6}tr.b
 <header><strong class="logo">sosho</strong><span class="tag">観測のみ　設定変更なし</span></header>
 <h1>打鍵タイミング</h1>
 <p>キーボード内で学習した結果を読み取ります。画面を閉じても観測は続きます。</p>
-<nav><button id="read" class="primary">USB で結果を読む</button><button id="save" disabled>集計を保存</button><label class="file">保存した集計を開く<input id="file" type="file" class="pick" accept=".json"></label><button id="demo">表示例</button></nav>
+<nav><button id="read" class="primary">USB で結果を読む</button><button id="save" disabled>JSON を書き出す</button><label class="file">保存した集計を開く<input id="file" type="file" class="pick" accept=".json"></label><button id="demo">表示例</button></nav>
 <div id="status" role="status">右側を USB 接続し、DYA Studio を切断してから「USB で結果を読む」を押してください。</div>
 <section id="view" hidden></section>
 <details class="guide" open id="guide"><summary>読み取り方と結果の見方</summary>
 <ol><li>右側を通常起動のまま USB 接続します。この版では Studio の解除キーを押す必要はありません。</li>
 <li>「USB で結果を読む」を押し、sosho のポートを選びます。読み取り後に自動で切断します。</li>
-<li>再起動すると学習は初期状態に戻ります。比較用に残す場合は、事前に「集計を保存」で JSON をダウンロードしてください。</li></ol>
+<li>自動保存版は右側の本体に集計を保存します。初回は打鍵が 15 秒途切れたとき、以後は通常 5〜10 分を目安に保存します。JSON の書き出しは比較用です。</li></ol>
 <p>キーの位置番号は最上段左端が 0 です。上から 12・12・12・8 キーの順で数えます。押下間隔は 15〜500 ms を対象とし、直近の変化を反映しやすい平均と、ゆっくり変化する平均を表示します。</p>
 <p>「打ち直し候補」は、直後の Backspace に続き、同じ操作で逆の判定が出た回数です。修正の意図を確定するものではありません。候補別の「判定が変わる」は変更の影響範囲、「修正と一致」は打ち直し前だけを逆の判定にできた回数です。</p>
 <p>候補別の数は新しい操作を重くした集計です。比較対象が実質 30 件以上、修正と一致する例が 3 件以上あり、他への影響が少ないときに参考候補を出します。2キー同時押しは起動後に読み取った定義の時間条件だけを比較します。</p>
@@ -103,7 +103,7 @@ class Studio {
  async snapshot(){
   await this.discover();
   let header=await this.page(0),rows=[];
-  if(header.length!==13||header[3]>24)throw Error('未対応の形式です。');
+  if(![13,19].includes(header.length)||header[3]>24)throw Error('未対応の形式です。');
   for(let i=1;i<=header[3];i++) rows.push(await this.page(i,header[1]));
   return {header,rows};
  }
@@ -120,7 +120,7 @@ const names={4:'レイヤー切替',5:'修飾キー',6:'Space と右親指',7:'2
 function validate(data){
  const ok=a=>Array.isArray(a)&&a.every(x=>Number.isInteger(x)&&x>=0&&x<=0xffffffff);
  const {header:h,rows}=data;
- if(!ok(h)||h.length!==13||h[0]!==1||h[2]!==0||h[3]>24||!Array.isArray(rows)||rows.length!==h[3])throw Error('集計形式が違います。');
+ if(!ok(h)||![13,19].includes(h.length)||h[0]!==1||h[2]!==0||h[3]>24||!Array.isArray(rows)||rows.length!==h[3])throw Error('集計形式が違います。');
  for(const [j,r] of rows.entries()){
   if(!ok(r)||r[0]!==1||r[1]!==h[1]||r[2]!==j+1||!names[r[3]]||r[4]>=44||r[6]<1||r[17]!== (r[3]===6?7:5)||r.length!==18+2*r[17]||r[16]>=r[17])throw Error('集計の行を読み取れません。');
  }
@@ -145,11 +145,18 @@ function card(r){
  '<details '+(r[3]===6||r[16]!==2?'open':'')+'><summary>候補ごとの比較</summary><div class="scroll"><table><thead><tr><th>判定時間</th><th>判定が変わる</th><th>修正と一致</th></tr></thead><tbody>'+tab+'</tbody></table></div></details></article>';
 }
 function message(text,warn=false){$('status').textContent=text;$('status').className=warn?'warn':''}
+function storageMessage(h){
+ if(h.length===13)return '<p>旧形式の集計です。自動保存の状態は確認できません。</p>';
+ const origin=h[14]?'前回の保存データを復元済み':'この起動から学習開始';
+ const state=h[17]?'保存失敗（エラー '+h[17]+'）。約 1 分後に再試行します。':h[16]?'自動保存待ち':h[13]?'自動保存済み':'初回の入力待ち';
+ const warning=h[18]?'　起動時に読み取れない保存データがありました。':'';
+ return '<p>読み取り時点　'+origin+'　'+state+'　'+h[15].toLocaleString()+' 打鍵まで保存'+warning+'</p>';
+}
 function show(data,source,demo=false){
  const {header:h,rows}=validate(data);latest=demo?null:{header:h,rows};
  let metric=(key,v)=>'<div><small>'+key+'</small><b>'+v+'</b></div>';
  let list=rows.slice().sort((a,b)=>(b[16]!==2)-(a[16]!==2)||(b[3]===6)-(a[3]===6)||b[8]-a[8]);
- $('view').innerHTML='<div class="metrics">'+metric('総打鍵数',h[4].toLocaleString())+metric('直近の押下間隔',ms(h[7]))+metric('長期の押下間隔',ms(h[8]))+metric('打ち直し候補',rows.reduce((n,r)=>n+r[11],0))+'</div>'+
+ $('view').innerHTML=storageMessage(h)+'<div class="metrics">'+metric('総打鍵数',h[4].toLocaleString())+metric('直近の押下間隔',ms(h[7]))+metric('長期の押下間隔',ms(h[8]))+metric('打ち直し候補',rows.reduce((n,r)=>n+r[11],0))+'</div>'+
  '<p class="footer">起動後 '+Math.floor(h[12]/60)+' 分　有効な押下間隔 '+h[5]+' 件　打鍵の重なり '+h[6]+' 件　同時押し定義 '+h[11]+' 組　キューあふれ '+h[9]+' 回　集計対象外 '+h[10]+' 件</p>'+
  '<h2>操作ごとの学習結果</h2>'+(list.map(card).join('')||'<p>まだ対象の操作がありません。普段どおり入力してから、もう一度読み取ってください。</p>');
  $('view').hidden=false;$('guide').open=false;$('save').disabled=demo;
@@ -183,7 +190,7 @@ $('file').onchange=async e=>{
  show(JSON.parse(await f.text()),'保存済みの集計　'+f.name)}
  catch{message('保存した集計ファイルを開けませんでした。',true)}finally{e.target.value=''}
 };
-$('demo').onclick=()=>show({header:[1,1,0,3,1850,1400,511,1512,1752,0,0,4,1200],rows:[
+$('demo').onclick=()=>show({header:[1,1,0,3,1850,1400,511,1512,1752,0,0,4,1200,7,1,1850,0,0,0],rows:[
  [1,1,1,6,38,41,135,64,60,34,6,4,4,2032,60,4,1,7,14,3,6,3,0,0,5,0,8,0,2,0,3,1],
  [1,1,2,5,29,255,200,48,39,13,2,1,9,1888,39,1,2,5,6,0,2,0,0,0,3,1,4,1],
  [1,1,3,7,19,20,50,15,15,9,1,0,0,723,15,0,2,5,2,0,1,0,0,0,1,0,2,0]

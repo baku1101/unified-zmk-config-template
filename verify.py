@@ -5,6 +5,9 @@ test = Path(__file__).resolve().parent / "tests/test_shadow.c"
 subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(test),
                 "-o", "shadow-test"], check=True)
 subprocess.run(["./shadow-test"], check=True)
+subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                str(test.with_name("test_store.c")), "-o", "store-test"], check=True)
+subprocess.run(["./store-test"], check=True)
 
 for side in ("R_trackball", "L_trackpad"):
     build = Path(f"build_{side}/zephyr")
@@ -13,6 +16,7 @@ for side in ("R_trackball", "L_trackpad"):
     assert "CONFIG_ZMK_BLE_CLEAR_BONDS_ON_START=y" not in config
     assert "CONFIG_FLASH_LOAD_OFFSET=0x27000" in config
     if side.startswith("R"):
+        assert "CONFIG_SETTINGS_NVS=y" in config
         for key in ("STUDIO_LOCKING", "STUDIO_LOCK_ON_DISCONNECT",
                     "STUDIO_LOCK_BLE_DIRECT_ADVERTISING_ON_UNLOCK"):
             assert f"CONFIG_ZMK_{key}=y" not in config, key
@@ -50,7 +54,8 @@ for side in ("R_trackball", "L_trackpad"):
     assert (b"sosho__shadow\x00" in data) == side.startswith("R")
     if side.startswith("R"):
         symbols = (build / "zmk.elf").read_bytes()
-        for sym in ("sosho_position", "sosho_erase", "sosho_decision"):
+        assert b"sosholrn" in data
+        for sym in ("sosho_position", "sosho_erase", "sosho_decision", "sosho_before_restart"):
             assert sym.encode() + b"\x00" in symbols, sym
     assert image and len(image) % 512 == 0
     for index in range(len(image) // 512):
