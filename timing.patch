@@ -10,7 +10,7 @@
  #include <zephyr/kernel.h>
  #include <zephyr/device.h>
  #include <zephyr/devicetree.h>
-@@ -20,11 +23,18 @@
+@@ -20,11 +23,19 @@
  #endif
  
  int main(void) {
@@ -22,6 +22,7 @@
  #if IS_ENABLED(CONFIG_SETTINGS)
      settings_subsys_init();
 +#if defined(SOSHO_SHADOW)
++    sosho_probe(0, k_uptime_get_32());
 +    sosho_boot_settings(settings_load());
 +#else
      settings_load();

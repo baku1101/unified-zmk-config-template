@@ -1,0 +1,75 @@
+--- a/subsys/settings/src/settings_nvs.c
++++ b/subsys/settings/src/settings_nvs.c
+@@ -137,6 +137,13 @@
+ 	cf->loaded = false;
+ #endif
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	extern bool sosho_scan_active(void);
++	extern void sosho_scan_log(uint32_t, uint32_t, uint32_t, uint32_t);
++	bool measure = sosho_scan_active();
++	uint32_t start_ms = measure ? k_uptime_get_32() : 0;
++	uint32_t ticks = 0, slots = 0;
++#endif
+ 	name_id = cf->last_name_id + 1;
+ 
+ 	while (1) {
+@@ -154,9 +161,18 @@
+ 		 * entries one for the setting's name and one with the
+ 		 * setting's value.
+ 		 */
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		uint32_t before = measure ? (uint32_t)k_uptime_ticks() : 0;
++#endif
+ 		rc1 = nvs_read(&cf->cf_nvs, name_id, &name, sizeof(name));
+ 		rc2 = nvs_read(&cf->cf_nvs, name_id + NVS_NAME_ID_OFFSET,
+ 			       &buf, sizeof(buf));
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		if (measure) {
++			ticks += (uint32_t)k_uptime_ticks() - before;
++			slots++;
++		}
++#endif
+ 
+ 		if ((rc1 <= 0) && (rc2 <= 0)) {
+ 			/* Settings largest ID in use is invalid due to
+@@ -209,6 +225,11 @@
+ 			break;
+ 		}
+ 	}
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	if (measure) {
++		sosho_scan_log(start_ms, k_uptime_get_32(), slots, k_ticks_to_ms_floor32(ticks));
++	}
++#endif
+ 	return ret;
+ }
+ 
+--- a/subsys/bluetooth/host/gatt.c
++++ b/subsys/bluetooth/host/gatt.c
+@@ -5931,6 +5931,11 @@
+ 	data.conn = conn;
+ 	data.sec = BT_SECURITY_L1;
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	extern void sosho_probe(unsigned int, uint32_t);
++	unsigned int peer = conn->role == BT_CONN_ROLE_PERIPHERAL ? 1U : 0U;
++	sosho_probe(24U + peer, k_uptime_get_32());
++#endif
+ 	/* Load CCC settings from backend if bonded */
+ 	if (IS_ENABLED(CONFIG_BT_SETTINGS_CCC_LAZY_LOADING) &&
+ 	    bt_addr_le_is_bonded(conn->id, &conn->le.dst)) {
+@@ -5947,7 +5952,13 @@
+ 					       &conn->le.dst, NULL);
+ 		}
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		sosho_probe(3U + 2U * peer, k_uptime_get_32());
++#endif
+ 		settings_load_subtree_direct(key, ccc_set_direct, (void *)key);
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		sosho_probe(4U + 2U * peer, k_uptime_get_32());
++#endif
+ 	}
+ 
+ 	bt_gatt_foreach_attr(0x0001, 0xffff, update_ccc, &data);

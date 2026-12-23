@@ -19,7 +19,18 @@
              } else {
                  led_off(led_dev, rgb_idx[pos]);
              }
-@@ -402,6 +409,9 @@
+@@ -220,6 +227,10 @@
+         battery_level = zmk_battery_state_of_charge();
+     };
+ 
++#if defined(SOSHO_SHADOW)
++    sosho_probe(1, k_uptime_get_32());
++    sosho_probe(2, retry > 10 ? 10 : retry);
++#endif
+     blink.color = get_battery_color(battery_level);
+     k_msgq_put(&led_msgq, &blink, K_NO_WAIT);
+ #endif
+@@ -402,6 +413,9 @@
  #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
      // check and indicate battery level on thread start
      LOG_INF("Indicating initial battery status");

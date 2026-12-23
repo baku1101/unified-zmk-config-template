@@ -27,6 +27,38 @@ static struct k_spinlock lock;
 static atomic_t finished;
 static uint32_t save_status; // 0 observing, 1 saved, 2 save failed, 3 settings unavailable, 4 saving
 static uint32_t previous;
+
+// RAM only. No setting names, addresses or key values. Keep the flash record unchanged.
+// [0] load, [1:3] LED wait end / sleeps, [3:7] first left and host CCC intervals,
+// [7] completed scan count, [8:24] first four scans, [24:26] GATT entry per role.
+static uint32_t profile[PROFILE_WORDS] = {
+    [0 ... 6] = BOOT_MISSING, [8 ... PROFILE_WORDS-1] = BOOT_MISSING
+};
+void sosho_probe(unsigned int index, uint32_t value) {
+    if (index >= PROFILE_WORDS || atomic_get(&finished)) return;
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    if (!state.complete && profile[index] == BOOT_MISSING) profile[index] = value;
+    k_spin_unlock(&lock, key);
+}
+bool sosho_scan_active(void) { return !atomic_get(&finished); }
+void sosho_scan_log(uint32_t start, uint32_t end, uint32_t slots, uint32_t read_ms) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    if (!state.complete && profile[7]++ < 4) {
+        uint32_t *p = &profile[8 + (profile[7]-1)*4];
+        p[0] = start;
+        p[1] = end;
+        p[2] = slots;
+        p[3] = read_ms;
+    }
+    k_spin_unlock(&lock, key);
+}
+uint32_t sosho_profile_read(uint32_t *out) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    memcpy(out, profile, sizeof(profile));
+    uint32_t seq = state.r.sequence;
+    k_spin_unlock(&lock, key);
+    return seq;
+}
 static uint32_t checksum(const struct saved_boot *b) {
     return crc32_ieee((const uint8_t *)b, offsetof(struct saved_boot, crc));
 }

@@ -59,4 +59,9 @@ void sosho_boot_disconnect(struct bt_conn *conn, uint8_t reason);
 void sosho_boot_host(struct bt_conn *conn, enum boot_event event);
 void sosho_boot_check_hid(void);
 void sosho_boot_settings(int rc);
+#define PROFILE_WORDS 26
+void sosho_probe(unsigned int index, uint32_t value);
+bool sosho_scan_active(void);
+void sosho_scan_log(uint32_t start, uint32_t end, uint32_t slots, uint32_t read_ms);
+uint32_t sosho_profile_read(uint32_t *out);
 bool sosho_boot_read(unsigned age, struct boot_record *out, uint32_t *status);

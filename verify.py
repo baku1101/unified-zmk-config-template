@@ -16,6 +16,14 @@ for side in ("R_trackball", "L_trackpad"):
     assert "CONFIG_ZMK_BLE_CLEAR_BONDS_ON_START=y" not in config
     assert "CONFIG_FLASH_LOAD_OFFSET=0x27000" in config
     if side.startswith("R"):
+        assert b"sosho_scan_log" in (build / "zmk.elf").read_bytes()
+        for line in config:
+            if any(key in line for key in ("CONFIG_BT_SETTINGS_CCC_LAZY_LOADING",
+                        "CONFIG_NVS_LOOKUP_CACHE", "CONFIG_SETTINGS_NVS_NAME_CACHE",
+                        "CONFIG_BT_RX_", "CONFIG_BT_RECV_", "CONFIG_MAIN_THREAD_PRIORITY",
+                        "CONFIG_NUM_PREEMPT_PRIORITIES", "CONFIG_SYS_CLOCK_TICKS_PER_SEC",
+                        "CONFIG_BT_LL_", "CONFIG_NVS_DATA_CRC")):
+                print("DIAG", line)
         assert b"startup_scan" in (build / "zmk.elf").read_bytes()
         assert b"sosho_boot_host" in (build / "zmk.elf").read_bytes()
         assert b"soshoboot/0" in (build / "zmk.elf").read_bytes()
