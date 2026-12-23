@@ -114,25 +114,26 @@ static void run_work(void){if(queued){queued=0;update_advertising_callback(&upda
 static void connect_event(struct bt_conn*c){adv_active=false;connected(c,0);run_work();}
 static void disconnected_event(struct bt_conn*c){c->info.state=BT_CONN_STATE_DISCONNECTED;disconnected(c,0x13);run_work();}
 static void test_wake(void) {
-    assert(defer_split_scan(10,false,false,false)==40);
-    assert(defer_split_scan(120,false,false,true)==40);
-    assert(defer_split_scan(200,false,false,false)==40); // dropped after 80 ms
-    assert(defer_split_scan(230,false,false,true)==40);
-    assert(defer_split_scan(310,false,false,true)==40);
-    assert(defer_split_scan(350,false,false,true)==0);
-    assert(defer_split_scan(420,false,false,false)==0); // never re-gate
-    startup_finished=false;
+    assert(defer_split_scan(750,false,false,false)==40);
+    assert(defer_split_scan(930,false,false,false)==20);
+    assert(defer_split_scan(950,false,false,false)==0);
+    assert(defer_split_scan(960,false,false,false)==0);
+    startup_finished=false; scan_due=-1;
+    assert(defer_split_scan(800,false,false,false)==40);
+    assert(defer_split_scan(840,false,false,true)==0);
+    assert(defer_split_scan(850,false,false,false)==0); // never gate again after a drop
+    startup_finished=false; scan_due=-1;
     assert(defer_split_scan(4995,false,false,false)==5);
     assert(defer_split_scan(5000,false,false,false)==0);
-    startup_finished=false;
+    startup_finished=false; scan_due=-1;
     assert(defer_split_scan(100,true,false,false)==0);
-    startup_finished=false;
+    startup_finished=false; scan_due=-1;
     assert(defer_split_scan(100,false,true,false)==0);
     reset_test(); clock_ms=500; update_advertising(); run_work();
     assert(last_min==32 && accepted_peer.value==10 && (adv_options & BT_LE_ADV_OPT_FILTER_CONN));
     clock_ms=5500; retry_advertising_callback(NULL); run_work();
     assert(last_min==160 && retry_scheduled && retry_delay==5000);
-    puts("PASS startup host priority, transient link, offline fallback, USB and open profile");
+    puts("PASS split scan 200ms deadline, host release, no re-gating, USB and open profile");
 }
 int main(void){
  test_wake();

@@ -1,0 +1,109 @@
+--- a/app/src/split/bluetooth/central.c
++++ b/app/src/split/bluetooth/central.c
+@@ -599,6 +599,11 @@
+             if (slot->changed_positions[i] & BIT(j)) {
+                 uint32_t position = (i * 8) + j;
+                 bool pressed = slot->position_state[i] & BIT(j);
++#if defined(SOSHO_SHADOW)
++                if (pressed && sosho_scan_active()) {
++                    sosho_probe(42, k_uptime_get_32());
++                }
++#endif
+                 struct peripheral_event_wrapper ev = {
+                     .source = peripheral_slot_index_for_conn(conn),
+                     .event = {.type = ZMK_SPLIT_TRANSPORT_PERIPHERAL_EVENT_TYPE_KEY_POSITION_EVENT,
+@@ -759,6 +764,17 @@
+ K_WORK_DEFINE(update_peripherals_selected_layouts_work,
+               update_peripherals_selected_physical_layout);
+ 
++#if defined(SOSHO_SHADOW)
++static void position_subscribed(struct bt_conn *conn, uint8_t err,
++                                struct bt_gatt_subscribe_params *params) {
++    ARG_UNUSED(conn);
++    ARG_UNUSED(params);
++    if (!err) {
++        sosho_probe(40, k_uptime_get_32());
++    }
++}
++#endif
++
+ static uint8_t split_central_chrc_discovery_func(struct bt_conn *conn,
+                                                  const struct bt_gatt_attr *attr,
+                                                  struct bt_gatt_discover_params *params) {
+@@ -789,6 +805,10 @@
+             slot->subscribe_params.disc_params = &slot->sub_discover_params;
+             slot->subscribe_params.end_handle = slot->discover_params.end_handle;
+             slot->subscribe_params.value_handle = bt_gatt_attr_value_handle(attr);
++#if defined(SOSHO_SHADOW)
++            sosho_probe(39, k_uptime_get_32());
++            slot->subscribe_params.subscribe = position_subscribed;
++#endif
+             slot->subscribe_params.notify = split_central_notify_func;
+             slot->subscribe_params.value = BT_GATT_CCC_NOTIFY;
+             split_central_subscribe(conn, &slot->subscribe_params);
+@@ -1050,6 +1070,9 @@
+     }
+     struct peripheral_slot *slot = &peripherals[slot_idx];
+ 
++#if defined(SOSHO_SHADOW)
++    sosho_probe(38, k_uptime_get_32());
++#endif
+     // Stop scanning so we can connect to the peripheral device.
+     int err = stop_scanning();
+     if (err < 0) {
+@@ -1129,25 +1152,22 @@
+ // The same radio advertises to the PC and scans for the other half.
+ // Leave initial connection establishment a bounded, scan-free window.
+ // Once released, never interpose on ordinary split recovery or host switching.
+-static int64_t host_seen = -1;
++static int64_t scan_due = -1;
+ static bool startup_finished;
+ static void resume_split_scan(struct k_work *work);
+ static K_WORK_DELAYABLE_DEFINE(startup_scan, resume_split_scan);
+ 
+ static int defer_split_scan(int64_t now, bool powered, bool open, bool connected) {
+-    if (startup_finished || powered || open || now >= 5000) {
++    // Give host advertisements a short head start even if the PC is offline.
++    // A shared filter is now preserved while both roles are active.
++    if (scan_due < 0) {
++        scan_due = now + 200;
++    }
++    if (startup_finished || powered || open || connected || now >= scan_due || now >= 5000) {
+         startup_finished = true;
+         return 0;
+     }
+-    if (!connected) {
+-        host_seen = -1;
+-    } else if (host_seen < 0) {
+-        host_seen = now;
+-    } else if (now - host_seen >= 120) {
+-        startup_finished = true;
+-        return 0;
+-    }
+-    return (int)MIN(40, 5000 - now);
++    return (int)MIN(40, MIN(scan_due - now, 5000 - now));
+ }
+ 
+ static void resume_split_scan(struct k_work *work) {
+@@ -1276,6 +1296,11 @@
+ static void split_central_security_changed(struct bt_conn *conn, bt_security_t level,
+                                            enum bt_security_err err) {
+     struct peripheral_slot *slot = peripheral_slot_for_conn(conn);
++#if defined(SOSHO_SHADOW)
++    if (slot && !err && level >= BT_SECURITY_L2) {
++        sosho_probe(41, k_uptime_get_32());
++    }
++#endif
+     if (!slot || !slot->selected_physical_layout_handle) {
+         return;
+     }
+@@ -1501,6 +1526,9 @@
+ static int split_central_bt_set_enabled(bool enabled) {
+     is_enabled = enabled;
+ #if defined(SOSHO_SHADOW)
++    if (enabled) {
++        sosho_probe(37, k_uptime_get_32());
++    }
+     if (!enabled) {
+         k_work_cancel_delayable(&startup_scan);
+     } else if (k_uptime_get() < 5000 && !startup_finished &&

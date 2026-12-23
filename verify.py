@@ -61,6 +61,11 @@ for side in ("R_trackball", "L_trackpad"):
         assert "CONFIG_PMW3610=y" in config
     else:
         assert "CONFIG_INPUT_PINNACLE=y" in config
+        for expected in ("CONFIG_BT_SETTINGS=y", "CONFIG_SETTINGS_NVS=y",
+                         "# CONFIG_BT_SETTINGS_CCC_LAZY_LOADING is not set",
+                         "CONFIG_NVS_LOOKUP_CACHE=y", "CONFIG_NVS_LOOKUP_CACHE_SIZE=2048"):
+            assert expected in config, expected
+        print("PASS left eager CCC restore and 2048-entry NVS lookup cache")
     assert "CONFIG_NRF_STORE_REBOOT_TYPE_GPREGRET=y" in config
     assert "CONFIG_REBOOT=y" in config
     assert "CONFIG_DT_HAS_ZMK_BEHAVIOR_RESET_ENABLED=y" in config

@@ -31,8 +31,9 @@ static uint32_t previous;
 // RAM only. No setting names, addresses or key values. Keep the flash record unchanged.
 // [0] load, [1:3] LED wait end / sleeps, [3:7] first left and host CCC intervals,
 // [7] completed scan count, [8:24] first four scans, [24:26] GATT entry per role.
-static uint32_t profile[PROFILE_WORDS+11] = {
-    [0 ... 6] = BOOT_MISSING, [8 ... PROFILE_WORDS+10] = BOOT_MISSING
+// [37:43] split requested, matched, key characteristic, subscription ACK, L2, first press.
+static uint32_t profile[PROFILE_WORDS+11+SPLIT_WORDS] = {
+    [0 ... 6] = BOOT_MISSING, [8 ... PROFILE_WORDS+10+SPLIT_WORDS] = BOOT_MISSING
 };
 volatile uint32_t sosho_radio[16];
 void sosho_probe(unsigned int index, uint32_t value) {
@@ -52,6 +53,13 @@ void sosho_scan_log(uint32_t start, uint32_t end, uint32_t slots, uint32_t read_
         p[3] = read_ms;
     }
     k_spin_unlock(&lock, key);
+}
+uint32_t sosho_split_read(uint32_t *out) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    memcpy(out, profile + PROFILE_WORDS + 11, SPLIT_WORDS * sizeof(*out));
+    uint32_t seq = state.r.sequence;
+    k_spin_unlock(&lock, key);
+    return seq;
 }
 uint32_t sosho_profile_read(uint32_t *out, bool detail) {
     k_spinlock_key_t key = k_spin_lock(&lock);
