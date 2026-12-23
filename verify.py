@@ -15,6 +15,15 @@ for side in ("R_trackball", "L_trackpad"):
     assert "CONFIG_ZMK_SETTINGS_RESET_ON_START=y" not in config
     assert "CONFIG_ZMK_BLE_CLEAR_BONDS_ON_START=y" not in config
     assert "CONFIG_FLASH_LOAD_OFFSET=0x27000" in config
+    for key in ("SYSTEM_CLOCK_WAIT_FOR_AVAILABILITY", "NRF_RTC_TIMER",
+                "CLOCK_CONTROL_NRF_K32SRC_XTAL"):
+        assert f"CONFIG_{key}=y" in config, (side, key)
+    print(side, "PASS LF clock startup overlap")
+    if side.startswith("R"):
+        symbols = (build / "zmk.elf").read_bytes()
+        for name in (b"sosho_nvs_steps", b"sosho_reject", b"sosho_nvs_counting"):
+            assert name + b"\0" in symbols, name
+        print("PASS startup counters linked")
     if side.startswith("R"):
         for expected in ("CONFIG_BT_CTLR_PRIVACY=y", "CONFIG_BT_LL_SW_SPLIT=y",
                          "CONFIG_BT_FILTER_ACCEPT_LIST=y", "CONFIG_BT_CTLR_FILTER_ACCEPT_LIST=y"):

@@ -113,7 +113,7 @@ static bool read_shadow(const zmk_custom_CallRequest *req, pb_callback_t *res) {
         struct boot_record r;
         uint32_t status;
         BUILD_ASSERT((11 + BOOT_EVENT_COUNT) * 4 <= sizeof(payload));
-        word(0); word(page); word(page == 240 ? 0x425404 : 0x425401);
+        word(0); word(page); word(page == 240 ? 0x425405 : 0x425401);
         if (sosho_boot_read(page - 240, &r, &status)) {
             word(r.sequence); word(status); word(r.usb); word(r.links);
             word(r.drops); word(r.reason); word(r.elapsed);

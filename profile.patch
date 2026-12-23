@@ -1,6 +1,6 @@
 --- a/subsys/settings/src/settings_nvs.c
 +++ b/subsys/settings/src/settings_nvs.c
-@@ -137,6 +137,13 @@
+@@ -137,6 +137,21 @@
  	cf->loaded = false;
  #endif
  
@@ -10,11 +10,19 @@
 +	bool measure = sosho_scan_active();
 +	uint32_t start_ms = measure ? k_uptime_get_32() : 0;
 +	uint32_t ticks = 0, slots = 0;
++	extern volatile bool sosho_nvs_counting;
++	static bool sampled;
++	bool count_steps = measure && !sampled;
++
++	if (count_steps) {
++		sampled = true;
++		sosho_nvs_counting = true;
++	}
 +#endif
  	name_id = cf->last_name_id + 1;
  
  	while (1) {
-@@ -154,9 +161,18 @@
+@@ -154,9 +169,18 @@
  		 * entries one for the setting's name and one with the
  		 * setting's value.
  		 */
@@ -33,12 +41,15 @@
  
  		if ((rc1 <= 0) && (rc2 <= 0)) {
  			/* Settings largest ID in use is invalid due to
-@@ -209,6 +225,11 @@
+@@ -209,6 +233,14 @@
  			break;
  		}
  	}
 +#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
 +	if (measure) {
++		if (count_steps) {
++			sosho_nvs_counting = false;
++		}
 +		sosho_scan_log(start_ms, k_uptime_get_32(), slots, k_ticks_to_ms_floor32(ticks));
 +	}
 +#endif
@@ -142,7 +153,7 @@
  		ftr->ticks_anchor = radio_tmr_start_get();
  		ftr->radio_end_us = radio_tmr_end_get() -
  				    radio_rx_chain_delay_get(0, 0);
-@@ -1668,6 +1694,28 @@
+@@ -1668,6 +1694,36 @@
  #endif /* CONFIG_BT_PERIPHERAL */
  	}
  
@@ -157,6 +168,14 @@
 +		if (!lll->conn || lll->conn->periph.cancelled) {
 +			sosho_radio[4]++;
 +		} else if (!tgt_addr && (lll->filter_policy & BT_LE_ADV_FP_FILTER_CONN_IND)) {
++			extern uint8_t sosho_reject_kind(uint8_t, uint8_t, const uint8_t *);
++			extern volatile uint32_t sosho_reject[6];
++			uint8_t kind = sosho_reject_kind(rl_idx, pdu_rx->tx_addr,
++							pdu_rx->connect_ind.init_addr);
++
++			if (sosho_reject[kind]++ == 0U) {
++				sosho_reject[3 + kind] = radio_tmr_start_get();
++			}
 +			sosho_radio[3]++;
 +			if (irkmatch_ok) {
 +				sosho_radio[13]++;
@@ -173,7 +192,49 @@
  
 --- a/subsys/bluetooth/controller/ll_sw/ull_filter.c
 +++ b/subsys/bluetooth/controller/ll_sw/ull_filter.c
-@@ -712,16 +712,25 @@
+@@ -275,6 +275,41 @@
+ }
+ 
+ #if defined(CONFIG_BT_CTLR_PRIVACY)
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++/* Read-only, bounded lookup after rejection. No address is retained.
++ * Class 0: sole selected identity; 1: other resolved/known; 2: unknown.
++ */
++uint8_t sosho_reject_kind(uint8_t idx, uint8_t type, const uint8_t *addr);
++uint8_t sosho_reject_kind(uint8_t idx, uint8_t type, const uint8_t *addr)
++{
++	uint8_t only = FILTER_IDX_NONE;
++
++	for (uint8_t i = 0; i < CONFIG_BT_CTLR_FAL_SIZE; i++) {
++		if (fal[i].taken) {
++			if (only != FILTER_IDX_NONE) {
++				return 2;
++			}
++			only = i;
++		}
++	}
++	if (only == FILTER_IDX_NONE) {
++		return 2;
++	}
++	if (idx < CONFIG_BT_CTLR_RL_SIZE && rl[idx].taken) {
++		type = rl[idx].id_addr_type;
++		addr = rl[idx].id_addr.val;
++	} else {
++		if (LIST_MATCH(fal, only, type, addr)) {
++			return 0;
++		}
++		if (ull_filter_rl_find(type, addr, NULL) == FILTER_IDX_NONE) {
++			return 2;
++		}
++	}
++	return LIST_MATCH(fal, only, type, addr) ? 0 : 1;
++}
++#endif
++
+ void ll_rl_id_addr_get(uint8_t rl_idx, uint8_t *id_addr_type, uint8_t *id_addr)
+ {
+ 	LL_ASSERT(rl_idx < CONFIG_BT_CTLR_RL_SIZE);
+@@ -712,16 +747,25 @@
  
  void ull_filter_scan_update(uint8_t scan_fp)
  {
@@ -209,3 +270,51 @@
  
  	/* Clear before populating rl filter */
  	filter_clear(&rl_filter);
+--- a/subsys/fs/nvs/nvs.c
++++ b/subsys/fs/nvs/nvs.c
+@@ -23,6 +23,14 @@
+ 
+ static inline size_t nvs_lookup_cache_pos(uint16_t id)
+ {
++#if CONFIG_NVS_LOOKUP_CACHE_SIZE == 2048
++	/* Settings pairs differ in bit 14. Preserve it and the low ten bits.
++	 * The on-flash ID and full equality/fallback search never change.
++	 */
++	if ((id & 0x8000U) != 0U) {
++		return ((id & 0x03ffU) << 1) | ((id >> 14) & 1U);
++	}
++#endif
+ 	uint16_t hash;
+ 
+ 	/* 16-bit integer hash function found by https://github.com/skeeto/hash-prospector. */
+@@ -1236,6 +1244,13 @@
+ 	rd_addr = wlk_addr;
+ 
+ 	while (cnt_his <= cnt) {
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		extern volatile uint32_t sosho_nvs_steps;
++		extern volatile bool sosho_nvs_counting;
++		if (sosho_nvs_counting) {
++			sosho_nvs_steps++;
++		}
++#endif
+ 		rd_addr = wlk_addr;
+ 		rc = nvs_prev_ate(fs, &wlk_addr, &wlk_ate);
+ 		if (rc) {
+--- a/subsys/bluetooth/controller/ll_sw/ull_adv.c
++++ b/subsys/bluetooth/controller/ll_sw/ull_adv.c
+@@ -1155,7 +1155,14 @@
+ 		lll_hdr_init(&conn->lll, conn);
+ 
+ 		/* wait for stable clocks */
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		extern void sosho_probe(unsigned int, uint32_t);
++		sosho_probe(43, k_uptime_get_32());
++#endif
+ 		err = lll_clock_wait();
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		sosho_probe(44, k_uptime_get_32());
++#endif
+ 		if (err) {
+ 			conn_release(adv);
+ 
