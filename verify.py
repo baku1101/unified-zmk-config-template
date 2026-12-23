@@ -13,7 +13,13 @@ for side in ("R_trackball", "L_trackpad"):
     assert "CONFIG_ZMK_BLE_CLEAR_BONDS_ON_START=y" not in config
     assert "CONFIG_FLASH_LOAD_OFFSET=0x27000" in config
     if side.startswith("R"):
-        for key in ("STUDIO_LOCKING", "STUDIO_TRANSPORT_BLE", "STUDIO_TRANSPORT_UART",
+        for key in ("STUDIO_LOCKING", "STUDIO_LOCK_ON_DISCONNECT",
+                    "STUDIO_LOCK_BLE_DIRECT_ADVERTISING_ON_UNLOCK"):
+            assert f"CONFIG_ZMK_{key}=y" not in config, key
+        assert not any(line.startswith("CONFIG_ZMK_STUDIO_LOCK_IDLE_TIMEOUT_SEC=")
+                       and not line.endswith("=0") for line in config)
+        print("PASS Studio starts unlocked, no idle or disconnect relock")
+        for key in ("STUDIO", "STUDIO_RPC", "STUDIO_TRANSPORT_BLE", "STUDIO_TRANSPORT_UART",
                     "BLE_ACTIVE_PROFILE_ONLY", "RUNTIME_SENSOR_ROTATE_STUDIO_RPC",
                     "RUNTIME_COMBO_STUDIO_RPC", "RUNTIME_MACRO_STUDIO_RPC",
                     "BEHAVIOR_LOCAL_ID_TYPE_SETTINGS_TABLE", "PMW3610_STUDIO_RPC",

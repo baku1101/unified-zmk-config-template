@@ -28,7 +28,7 @@ td:first-child,th:first-child{text-align:left}tr.current{background:#f1f5f6}tr.b
 <div id="status" role="status">右側を USB 接続し、DYA Studio を切断してから「USB で結果を読む」を押してください。</div>
 <section id="view" hidden></section>
 <details class="guide" open id="guide"><summary>読み取り方と結果の見方</summary>
-<ol><li>右側の通常起動中に、レイヤー3の左上に割り当てた Studio Unlock を押します。</li>
+<ol><li>右側を通常起動のまま USB 接続します。この版では Studio の解除キーを押す必要はありません。</li>
 <li>「USB で結果を読む」を押し、sosho のポートを選びます。読み取り後に自動で切断します。</li>
 <li>再起動すると学習は初期状態に戻ります。比較用に残す場合は、事前に「集計を保存」で JSON をダウンロードしてください。</li></ol>
 <p>キーの位置番号は最上段左端が 0 です。上から 12・12・12・8 キーの順で数えます。押下間隔は 15〜500 ms を対象とし、直近の変化を反映しやすい平均と、ゆっくり変化する平均を表示します。</p>
@@ -77,7 +77,7 @@ class Studio {
  }
  async rpc(k,body){
   let id=++this.id;let timer;
-  let response=new Promise((yes,no)=>{this.calls.set(id,yes);timer=setTimeout(()=>no(Error('応答がありません。DYA Studio を切断し、sosho のポート を選び直してください。')),3200)});
+  let response=new Promise((yes,no)=>{this.calls.set(id,yes);timer=setTimeout(()=>no(Error('応答がありません。DYA Studio を切断し、sosho のポートを選び直してください。')),3200)});
   try{await this.writer.write(packet([...field(1,id),...field(k,body)]));let rr=await response;
    if(val(rr,2))throw Error(val(val(rr,2),2)===1?'Studio のロックを解除してください。':'Studio が要求を受け付けませんでした。');
    if(!val(rr,k))throw Error('応答形式を確認できません。');return val(rr,k)
@@ -162,7 +162,7 @@ $('read').onclick=async()=>{
  message('読み取り中…　キーボードのポートを選んでください。');
  try{
   await s.open(port);port=s.port;
-  if(!await s.unlocked())throw Error('Studio がロック中です。レイヤー3の左上で解除して、もう一度読み取ってください。');
+  if(!await s.unlocked())throw Error('旧版の Studio がロック中です。右側のファームウェアのバージョンをご確認ください。');
   let data=await s.snapshot();
   show(data,'実機から取得　'+new Date().toLocaleString('ja-JP')+'　再取得すると最新の結果に更新します。');
  }catch(e){
