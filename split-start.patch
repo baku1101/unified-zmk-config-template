@@ -109,106 +109,87 @@
      } else if (k_uptime_get() < 5000 && !startup_finished &&
 --- a/app/src/ble.c
 +++ b/app/src/ble.c
-@@ -158,7 +158,87 @@
+@@ -158,6 +158,62 @@
                    ),
  };
  
 +#if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY) && (defined(SOSHO_SHADOW) || defined(SOSHO_PEER_TEST))
-+/* Both works run on the system queue. Only the first advertising session
-+ * may escalate. Never select a target from an incoming packet. */
 +#define SOSHO_GUARD 1
-+extern volatile uint32_t sosho_radio[16], sosho_reject[6], sosho_guard[6];
++extern volatile uint32_t sosho_radio[16], sosho_guard[6];
 +static bool guard_used, guard_direct;
-+static int64_t guard_until;
-+static void guard_check(struct k_work *work);
-+K_WORK_DELAYABLE_DEFINE(guard_work, guard_check);
 +int update_advertising(void);
 +
-+static void guard_restore(void) {
-+    guard_direct = false;
-+    atomic_set(&fast_discovery, 1);
-+    atomic_set(&advertising_restart, 1);
-+    update_advertising();
-+}
-+
++/* Both advertising works run on the same queue. Only request a restart.
++ * The normal update path stops the advertiser and rebuilds the allow list. */
 +static void guard_check(struct k_work *work) {
 +    ARG_UNUSED(work);
-+    if (!guard_until || advertising_status != ZMK_ADV_CONN ||
++    if (!guard_direct || advertising_status != ZMK_ADV_CONN ||
 +        sosho_radio[8] || atomic_get(&advertising_restart) ||
 +        zmk_ble_active_profile_is_open() || zmk_ble_active_profile_is_connected() ||
 +        !bt_addr_le_eq(&advertised_peer, zmk_ble_active_profile_addr())) {
 +        return;
 +    }
-+    if (guard_direct) {
-+        guard_until = 0;
-+        guard_restore();
-+        return;
-+    }
-+    if (k_uptime_get() >= guard_until) return;
-+    if (sosho_reject[1] < 2U) {
-+        k_work_reschedule(&guard_work, K_MSEC(40));
-+        return;
-+    }
-+    guard_until = 0;
-+    bt_addr_le_t target = advertised_peer;
-+    int err = bt_le_adv_stop();
-+    if (err) {
-+        guard_restore();
-+        return;
-+    }
-+    advertising_status = ZMK_ADV_NONE;
-+    if (sosho_radio[8] || atomic_get(&advertising_restart) ||
-+        !bt_addr_le_eq(&target, zmk_ble_active_profile_addr()) ||
-+        zmk_ble_active_profile_is_connected()) {
-+        update_advertising();
-+        return;
-+    }
-+    /* High duty, no payload. Prefer a private target, otherwise use
-+     * the selected bonded identity only during this short burst. */
++    guard_direct = false;
++    atomic_set(&fast_discovery, 1);
++    atomic_set(&advertising_restart, 1);
++    update_advertising();
++}
++K_WORK_DELAYABLE_DEFINE(guard_work, guard_check);
++
++/* Start before the first ordinary PDU. Only the selected saved identity
++ * is targeted. No name/data, no request-supplied destination. The controller
++ * independently bounds high duty advertising if work is delayed. */
++static bool guard_begin(const bt_addr_le_t *peer) {
++    guard_direct = false;
++    k_work_cancel_delayable(&guard_work);
++    if (guard_used) return false;
++    guard_used = true;
++    if (k_uptime_get() >= 1500 || sosho_radio[8] || atomic_get(&advertising_restart) ||
++        bt_addr_le_eq(peer, BT_ADDR_LE_ANY) ||
++        !bt_addr_le_eq(peer, zmk_ble_active_profile_addr()) ||
++        zmk_ble_active_profile_is_connected()) return false;
++
 +    const struct bt_le_adv_param direct = {
-+        .id = BT_ID_DEFAULT, .options = BT_LE_ADV_OPT_CONN | BT_LE_ADV_OPT_DIR_ADDR_RPA,
-+        .interval_min = 0, .interval_max = 0, .peer = &target,
++        .id = BT_ID_DEFAULT, .options = BT_LE_ADV_OPT_CONN,
++        .interval_min = 0, .interval_max = 0, .peer = peer,
 +    };
++    int err = bt_le_adv_start(&direct, NULL, 0, NULL, 0);
++    /* Starting the controller can wait for the crystal. Time from return. */
 +    sosho_guard[0] = (uint32_t)k_uptime_get();
-+    sosho_guard[5] = sosho_reject[1];
-+    err = bt_le_adv_start(&direct, NULL, 0, NULL, 0);
 +    sosho_guard[1] = err ? (uint32_t)(1 - err) : 1U;
-+    if (err) {
-+        guard_restore();
-+        return;
-+    }
-+    /* Treat this as a connectable session so unrelated work does not
-+     * restart it. The normal restart path always rebuilds the accept list. */
-+    advertising_status = ZMK_ADV_CONN;
++    if (err) return false;
++    advertised_peer = *peer;
 +    guard_direct = true;
-+    guard_until = k_uptime_get() + 180;
 +    if (k_work_reschedule(&guard_work, K_MSEC(180)) < 0) {
-+        guard_restore();
++        atomic_set(&fast_discovery, 1);
++        atomic_set(&advertising_restart, 1);
++        update_advertising();
 +    }
++    return true;
 +}
 +#endif
 +
  static int start_connectable_advertising(void) {
-+#if defined(SOSHO_GUARD)
-+    guard_until = 0;
-+    guard_direct = false;
-+    k_work_cancel_delayable(&guard_work);
-+#endif
      struct bt_le_adv_param params = *ZMK_ADV_CONN_NAME;
  #if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
-     bt_addr_le_t peer = *zmk_ble_active_profile_addr();
-@@ -190,6 +270,17 @@
+@@ -186,10 +242,23 @@
+ #if defined(SOSHO_SHADOW)
+     sosho_probe(28, k_uptime_get_32());
+ #endif
++#if defined(SOSHO_GUARD)
++    if (guard_begin(&peer)) {
++#if defined(SOSHO_SHADOW)
++        sosho_boot_mark(ADV_ON);
++#endif
++        return 0;
++    }
++#endif
+     int err_adv = bt_le_adv_start(&params, zmk_ble_ad, ARRAY_SIZE(zmk_ble_ad), NULL, 0);
  #if IS_ENABLED(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
      if (!err_adv) {
          advertised_peer = peer;
 +#if defined(SOSHO_GUARD)
-+        if (!guard_used) {
-+            guard_used = true;
-+            if (!bt_addr_le_eq(&peer, BT_ADDR_LE_ANY) && k_uptime_get() < 1500) {
-+                guard_until = k_uptime_get() + 2000;
-+                k_work_reschedule(&guard_work, K_MSEC(40));
-+            }
-+        } else if (sosho_guard[0] && !sosho_guard[3] && !sosho_radio[8]) {
++        if (sosho_guard[0] && !sosho_guard[3] && !sosho_radio[8]) {
 +            sosho_guard[3] = (uint32_t)k_uptime_get();
 +        }
 +#endif

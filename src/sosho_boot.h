@@ -61,7 +61,7 @@ void sosho_boot_check_hid(void);
 void sosho_boot_settings(int rc);
 #define PROFILE_WORDS 26
 #define DETAIL_WORDS 27
-#define SPLIT_WORDS 21
+#define SPLIT_WORDS 27
 uint32_t sosho_split_read(uint32_t *out);
 void sosho_probe(unsigned int index, uint32_t value);
 bool sosho_scan_active(void);

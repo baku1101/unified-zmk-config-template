@@ -106,12 +106,12 @@
 +#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
 +/* Single writer, no calls to the kernel or tracing inside radio interrupts.
 + * The timestamps are 24-bit RTC anchors, not Zephyr uptime. */
-+extern volatile uint32_t sosho_radio[16];
++extern volatile uint32_t sosho_radio[16], sosho_air[6];
 +#endif
  static void isr_rx(void *param)
  {
  	uint8_t devmatch_ok;
-@@ -1270,6 +1275,16 @@
+@@ -1270,6 +1275,20 @@
  	/* Clear radio status and events */
  	lll_isr_status_reset();
  
@@ -121,14 +121,18 @@
 +			sosho_radio[1] = radio_tmr_start_get();
 +		}
 +		if (trx_done && !crc_ok) {
-+			sosho_radio[2]++;
++			/* Record only RTC anchors, never the failed packet. */
++			uint32_t n = sosho_radio[2]++;
++			if (n < 4U) {
++				sosho_air[n] = radio_tmr_start_get();
++			}
 +		}
 +	}
 +#endif
  	/* No Rx */
  	if (!trx_done) {
  		goto isr_rx_do_close;
-@@ -1620,6 +1635,11 @@
+@@ -1620,6 +1639,11 @@
  			rx = ull_pdu_rx_alloc_peek(3);
  		}
  
@@ -140,7 +144,7 @@
  		if (!rx) {
  			return -ENOBUFS;
  		}
-@@ -1650,6 +1670,14 @@
+@@ -1650,6 +1674,14 @@
  
  		ftr = &(rx->rx_ftr);
  		ftr->param = lll;
@@ -155,7 +159,7 @@
  		ftr->ticks_anchor = radio_tmr_start_get();
  		ftr->radio_end_us = radio_tmr_end_get() -
  				    radio_rx_chain_delay_get(0, 0);
-@@ -1668,6 +1696,36 @@
+@@ -1668,6 +1700,39 @@
  #endif /* CONFIG_BT_PERIPHERAL */
  	}
  
@@ -185,7 +189,10 @@
 +				sosho_radio[14]++;
 +			}
 +		} else {
-+			sosho_radio[10]++;
++			uint32_t n = sosho_radio[10]++;
++			if (n < 2U) {
++				sosho_air[4U + n] = radio_tmr_start_get();
++			}
 +		}
 +	}
 +#endif

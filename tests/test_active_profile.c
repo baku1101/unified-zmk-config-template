@@ -92,7 +92,7 @@ static int bt_le_adv_start(const struct bt_le_adv_param*p,struct bt_data*d,size_
     assert(!adv_active);
     if(p->peer){
         assert(!d&&!n&&!s&&!l&&accepted_peer.value&&bt_addr_le_eq(&accepted_peer,p->peer));
-        assert(!p->interval_min&&!p->interval_max&&p->options==(BT_LE_ADV_OPT_CONN|BT_LE_ADV_OPT_DIR_ADDR_RPA));
+        assert(!p->interval_min&&!p->interval_max&&p->options==BT_LE_ADV_OPT_CONN);
         direct_count++;
         if(direct_error)return direct_error;
     }
@@ -150,31 +150,34 @@ static void test_wake(void) {
     assert(last_min==160 && retry_scheduled && retry_delay==5000);
     puts("PASS split scan 200ms deadline, host release, no re-gating, USB and open profile");
 }
-static void guard_boot(void){
+static void guard_reset(void){
  reset_test();clock_ms=300;guard_used=guard_direct=false;direct_count=direct_error=0;
- sosho_radio[8]=sosho_reject[1]=sosho_reject[2]=0;
+ sosho_radio[8]=0;
  for(int i=0;i<6;i++)sosho_guard[i]=0;
- update_advertising();run_work();assert(guard_delay==40);
 }
 static void test_guard(void){
- guard_boot();sosho_reject[2]=7;sosho_reject[1]=1;guard_check(NULL);
- assert(!direct_count&&adv_active&&!stops);
- clock_ms=650;sosho_reject[1]=2;guard_check(NULL);
- assert(guard_direct&&guard_delay==180&&direct_count==1&&sosho_guard[0]==650);
+ guard_reset();update_advertising();run_work();
+ assert(guard_direct&&guard_delay==180&&direct_count==1&&sosho_guard[0]==300);
+ assert(starts==1&&!stops&&accepted_peer.value==10);
  clock_ms+=180;guard_check(NULL);run_work();
- assert(!guard_direct&&adv_active&&last_min==32&&sosho_guard[3]==830&&accepted_peer.value==10);
+ assert(!guard_direct&&adv_active&&last_min==32&&sosho_guard[3]==480&&accepted_peer.value==10);
+ assert((adv_options&BT_LE_ADV_OPT_FILTER_CONN)&&starts==2&&stops==1);
  guard_check(NULL);assert(direct_count==1&&unpairs==0);
- guard_boot();direct_error=-22;sosho_reject[1]=2;guard_check(NULL);run_work();
+ guard_reset();direct_error=-22;update_advertising();run_work();
  assert(direct_count==1&&sosho_guard[1]==23&&adv_active&&last_min==32&&accepted_peer.value==10);
- guard_boot();sosho_reject[1]=3;sosho_radio[8]=1;guard_check(NULL);assert(!direct_count&&!stops);
- guard_boot();sosho_reject[1]=4;clock_ms=2300;guard_check(NULL);assert(!direct_count&&!stops);
- guard_boot();sosho_reject[1]=2;zmk_ble_prof_select(1);guard_check(NULL);run_work();
- assert(!direct_count&&accepted_peer.value==11);
- guard_boot();sosho_reject[1]=2;guard_check(NULL);zmk_ble_prof_select(4);run_work();guard_check(NULL);
+ assert(adv_options&BT_LE_ADV_OPT_FILTER_CONN);
+ guard_reset();clock_ms=1500;update_advertising();run_work();assert(!direct_count&&last_min==32);
+ guard_reset();sosho_radio[8]=1;update_advertising();run_work();assert(!direct_count&&!stops);
+ guard_reset();profiles[0].peer=empty_addr;update_advertising();run_work();
+ assert(!direct_count&&adv_active&&!(adv_options&BT_LE_ADV_OPT_FILTER_CONN));
+ guard_reset();update_advertising();run_work();zmk_ble_prof_select(1);guard_check(NULL);run_work();
+ assert(direct_count==1&&accepted_peer.value==11&&(adv_options&BT_LE_ADV_OPT_FILTER_CONN));
+ guard_reset();update_advertising();run_work();zmk_ble_prof_select(4);run_work();guard_check(NULL);
  assert(direct_count==1&&adv_active&&!accepted_peer.value&&!unpairs);
- guard_boot();sosho_reject[1]=2;guard_check(NULL);sosho_radio[8]=1;
+ guard_reset();update_advertising();run_work();sosho_radio[8]=1;
+ guard_check(NULL);assert(!stops);
  connect_event(host(0,10,1));guard_check(NULL);assert(!adv_active&&!unpairs&&!sosho_guard[3]);
- puts("PASS adaptive directed window, race, cancellation, expiry and fallback");
+ puts("PASS first directed advertising, timed fallback, connection race, switch and pairing");
 }
 int main(void){
  test_guard();

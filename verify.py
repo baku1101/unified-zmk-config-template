@@ -21,7 +21,7 @@ for side in ("R_trackball", "L_trackpad"):
     print(side, "PASS LF clock startup overlap")
     if side.startswith("R"):
         symbols = (build / "zmk.elf").read_bytes()
-        for name in (b"sosho_nvs_steps", b"sosho_reject", b"sosho_nvs_counting", b"sosho_guard", b"guard_check"):
+        for name in (b"sosho_nvs_steps", b"sosho_reject", b"sosho_nvs_counting", b"sosho_guard", b"sosho_air", b"guard_check"):
             assert name + b"\0" in symbols, name
         print("PASS startup counters linked")
     if side.startswith("R"):
