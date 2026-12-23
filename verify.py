@@ -24,6 +24,9 @@ for side in ("R_trackball", "L_trackpad"):
         assert 'flavor = "hold-preferred"' in dts and "sosho_num" in dts
     else:
         assert "CONFIG_INPUT_PINNACLE=y" in config
+    assert "CONFIG_NRF_STORE_REBOOT_TYPE_GPREGRET=y" in config
+    assert "CONFIG_REBOOT=y" in config
+    assert "CONFIG_DT_HAS_ZMK_BEHAVIOR_RESET_ENABLED=y" in config
     for item in config:
         if item.startswith(("CONFIG_BT_MAX_PAIRED=", "CONFIG_BT_MAX_CONN=", "CONFIG_BT_CTLR_TX_PWR_DBM=",
                             "CONFIG_BT_PERIPHERAL_PREF_", "CONFIG_ZMK_SPLIT_BLE_PREF_", "CONFIG_USB_HID_POLL_")):
