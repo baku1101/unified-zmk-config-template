@@ -31,11 +31,12 @@ static uint32_t previous;
 // RAM only. No setting names, addresses or key values. Keep the flash record unchanged.
 // [0] load, [1:3] LED wait end / sleeps, [3:7] first left and host CCC intervals,
 // [7] completed scan count, [8:24] first four scans, [24:26] GATT entry per role.
-static uint32_t profile[PROFILE_WORDS] = {
-    [0 ... 6] = BOOT_MISSING, [8 ... PROFILE_WORDS-1] = BOOT_MISSING
+static uint32_t profile[PROFILE_WORDS+11] = {
+    [0 ... 6] = BOOT_MISSING, [8 ... PROFILE_WORDS+10] = BOOT_MISSING
 };
+volatile uint32_t sosho_radio[12];
 void sosho_probe(unsigned int index, uint32_t value) {
-    if (index >= PROFILE_WORDS || atomic_get(&finished)) return;
+    if (index >= ARRAY_SIZE(profile) || atomic_get(&finished)) return;
     k_spinlock_key_t key = k_spin_lock(&lock);
     if (!state.complete && profile[index] == BOOT_MISSING) profile[index] = value;
     k_spin_unlock(&lock, key);
@@ -52,9 +53,14 @@ void sosho_scan_log(uint32_t start, uint32_t end, uint32_t slots, uint32_t read_
     }
     k_spin_unlock(&lock, key);
 }
-uint32_t sosho_profile_read(uint32_t *out) {
+uint32_t sosho_profile_read(uint32_t *out, bool detail) {
     k_spinlock_key_t key = k_spin_lock(&lock);
-    memcpy(out, profile, sizeof(profile));
+    if (detail) {
+        memcpy(out, profile + PROFILE_WORDS, 11 * sizeof(*out));
+        for (unsigned i = 0; i < 12; i++) out[11+i] = sosho_radio[i];
+    } else {
+        memcpy(out, profile, PROFILE_WORDS * sizeof(*out));
+    }
     uint32_t seq = state.r.sequence;
     k_spin_unlock(&lock, key);
     return seq;
@@ -133,6 +139,7 @@ static void finalize(struct k_work *work) {
         return;
     }
     state.complete = true;
+    sosho_radio[11] = 1;
     atomic_set(&finished, 1);
     state.r.elapsed = now;
     if (save_status == 3) {

@@ -63,5 +63,5 @@ void sosho_boot_settings(int rc);
 void sosho_probe(unsigned int index, uint32_t value);
 bool sosho_scan_active(void);
 void sosho_scan_log(uint32_t start, uint32_t end, uint32_t slots, uint32_t read_ms);
-uint32_t sosho_profile_read(uint32_t *out);
+uint32_t sosho_profile_read(uint32_t *out, bool detail);
 bool sosho_boot_read(unsigned age, struct boot_record *out, uint32_t *status);

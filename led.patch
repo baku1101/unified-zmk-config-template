@@ -7,11 +7,12 @@
  #include <zephyr/device.h>
  #include <zephyr/devicetree.h>
  #include <zephyr/drivers/led.h>
-@@ -99,7 +102,11 @@
+@@ -99,7 +102,12 @@
          if ((bit & led_current_color) != (bit & color)) {
              // bits are different, so we need to change one
              if (bit & color) {
 +#if defined(SOSHO_SHADOW)
++                sosho_probe(34, k_uptime_get_32());
 +                if (led_on(led_dev, rgb_idx[pos]) == 0) sosho_boot_mark(LED_ON_FIRST);
 +#else
                  led_on(led_dev, rgb_idx[pos]);
@@ -19,7 +20,7 @@
              } else {
                  led_off(led_dev, rgb_idx[pos]);
              }
-@@ -220,6 +227,10 @@
+@@ -220,6 +228,10 @@
          battery_level = zmk_battery_state_of_charge();
      };
  
@@ -30,7 +31,27 @@
      blink.color = get_battery_color(battery_level);
      k_msgq_put(&led_msgq, &blink, K_NO_WAIT);
  #endif
-@@ -402,6 +413,9 @@
+@@ -356,6 +368,9 @@
+     ARG_UNUSED(d1);
+     ARG_UNUSED(d2);
+ 
++#if defined(SOSHO_SHADOW)
++    sosho_probe(32, k_uptime_get_32());
++#endif
+     k_work_init_delayable(&indicate_connectivity_work, indicate_connectivity_cb);
+ 
+ #if SHOW_LAYER_CHANGE
+@@ -366,6 +381,9 @@
+         // wait until a blink item is received and process it
+         struct blink_item blink;
+         k_msgq_get(&led_msgq, &blink, K_FOREVER);
++#if defined(SOSHO_SHADOW)
++        sosho_probe(33, k_uptime_get_32());
++#endif
+         if (blink.duration_ms > 0) {
+             LOG_DBG("Got a blink item from msgq, color %d, duration %d", blink.color,
+                     blink.duration_ms);
+@@ -402,6 +420,9 @@
  #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
      // check and indicate battery level on thread start
      LOG_INF("Indicating initial battery status");

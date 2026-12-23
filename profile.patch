@@ -73,3 +73,95 @@
  	}
  
  	bt_gatt_foreach_attr(0x0001, 0xffff, update_ccc, &data);
+--- a/subsys/bluetooth/host/conn.c
++++ b/subsys/bluetooth/host/conn.c
+@@ -1837,6 +1837,10 @@
+ 
+ void bt_conn_connected(struct bt_conn *conn)
+ {
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	extern void sosho_probe(unsigned int, uint32_t);
++	sosho_probe(conn->role == BT_CONN_ROLE_PERIPHERAL ? 36U : 35U, k_uptime_get_32());
++#endif
+ 	schedule_auto_initiated_procedures(conn);
+ 	bt_l2cap_connected(conn);
+ 	notify_connected(conn);
+--- a/subsys/bluetooth/controller/ll_sw/nordic/lll/lll_adv.c
++++ b/subsys/bluetooth/controller/ll_sw/nordic/lll/lll_adv.c
+@@ -1234,6 +1234,11 @@
+ 	}
+ }
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++/* Single writer, no calls to the kernel or tracing inside radio interrupts.
++ * The timestamps are 24-bit RTC anchors, not Zephyr uptime. */
++extern volatile uint32_t sosho_radio[12];
++#endif
+ static void isr_rx(void *param)
+ {
+ 	uint8_t devmatch_ok;
+@@ -1270,6 +1275,16 @@
+ 	/* Clear radio status and events */
+ 	lll_isr_status_reset();
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	if (!sosho_radio[11]) {
++		if (sosho_radio[0]++ == 0U) {
++			sosho_radio[1] = radio_tmr_start_get();
++		}
++		if (trx_done && !crc_ok) {
++			sosho_radio[2]++;
++		}
++	}
++#endif
+ 	/* No Rx */
+ 	if (!trx_done) {
+ 		goto isr_rx_do_close;
+@@ -1620,6 +1635,11 @@
+ 			rx = ull_pdu_rx_alloc_peek(3);
+ 		}
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		if (!rx && !sosho_radio[11]) {
++			sosho_radio[5]++;
++		}
++#endif
+ 		if (!rx) {
+ 			return -ENOBUFS;
+ 		}
+@@ -1650,6 +1670,11 @@
+ 
+ 		ftr = &(rx->rx_ftr);
+ 		ftr->param = lll;
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		if (!sosho_radio[11] && sosho_radio[8]++ == 0U) {
++			sosho_radio[9] = radio_tmr_start_get();
++		}
++#endif
+ 		ftr->ticks_anchor = radio_tmr_start_get();
+ 		ftr->radio_end_us = radio_tmr_end_get() -
+ 				    radio_rx_chain_delay_get(0, 0);
+@@ -1668,6 +1693,23 @@
+ #endif /* CONFIG_BT_PERIPHERAL */
+ 	}
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	if (!sosho_radio[11] && pdu_rx->type == PDU_ADV_TYPE_CONNECT_IND &&
++	    pdu_rx->len == sizeof(struct pdu_adv_connect_ind) &&
++	    isr_rx_ci_adva_check(tx_addr, addr, pdu_rx)) {
++		if (!sosho_radio[3] && !sosho_radio[4] && !sosho_radio[10]) {
++			sosho_radio[6] = radio_tmr_start_get();
++		}
++		sosho_radio[7] = radio_tmr_start_get();
++		if (!lll->conn || lll->conn->periph.cancelled) {
++			sosho_radio[4]++;
++		} else if (!tgt_addr && (lll->filter_policy & BT_LE_ADV_FP_FILTER_CONN_IND)) {
++			sosho_radio[3]++;
++		} else {
++			sosho_radio[10]++;
++		}
++	}
++#endif
+ 	return -EINVAL;
+ }
+ 
