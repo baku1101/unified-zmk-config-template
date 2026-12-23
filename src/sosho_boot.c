@@ -38,6 +38,8 @@ static uint32_t profile[PROFILE_WORDS+11+SPLIT_WORDS] = {
 };
 volatile uint32_t sosho_radio[16];
 volatile uint32_t sosho_reject[6];
+// Attempt ms, 1 - return code, directed acceptance, fallback ms, target type, other count.
+volatile uint32_t sosho_guard[6];
 volatile uint32_t sosho_nvs_steps;
 volatile bool sosho_nvs_counting;
 void sosho_probe(unsigned int index, uint32_t value) {
@@ -60,10 +62,11 @@ void sosho_scan_log(uint32_t start, uint32_t end, uint32_t slots, uint32_t read_
 }
 uint32_t sosho_split_read(uint32_t *out) {
     k_spinlock_key_t key = k_spin_lock(&lock);
-    BUILD_ASSERT(SPLIT_WORDS == 8 + 1 + 6);
+    BUILD_ASSERT(SPLIT_WORDS == 8 + 1 + 6 + 6);
     memcpy(out, profile + PROFILE_WORDS + 11, 8 * sizeof(*out));
     out[8] = sosho_nvs_steps;
     for (unsigned i = 0; i < 6; ++i) out[9+i] = sosho_reject[i];
+    for (unsigned i = 0; i < 6; ++i) out[15+i] = sosho_guard[i];
     uint32_t seq = state.r.sequence;
     k_spin_unlock(&lock, key);
     return seq;

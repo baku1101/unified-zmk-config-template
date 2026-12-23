@@ -140,20 +140,22 @@
  		if (!rx) {
  			return -ENOBUFS;
  		}
-@@ -1650,6 +1670,12 @@
+@@ -1650,6 +1670,14 @@
  
  		ftr = &(rx->rx_ftr);
  		ftr->param = lll;
 +#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
 +		if (!sosho_radio[11] && sosho_radio[8]++ == 0U) {
 +			sosho_radio[9] = radio_tmr_start_get();
++			extern volatile uint32_t sosho_guard[6];
++			sosho_guard[2] = tgt_addr != NULL;
 +			sosho_radio[12] = !!devmatch_ok;
 +		}
 +#endif
  		ftr->ticks_anchor = radio_tmr_start_get();
  		ftr->radio_end_us = radio_tmr_end_get() -
  				    radio_rx_chain_delay_get(0, 0);
-@@ -1668,6 +1694,36 @@
+@@ -1668,6 +1696,36 @@
  #endif /* CONFIG_BT_PERIPHERAL */
  	}
  
@@ -303,7 +305,21 @@
  		if (rc) {
 --- a/subsys/bluetooth/controller/ll_sw/ull_adv.c
 +++ b/subsys/bluetooth/controller/ll_sw/ull_adv.c
-@@ -1155,7 +1155,14 @@
+@@ -965,6 +965,13 @@
+ 	/* Update Bluetooth Device address in advertising and scan response
+ 	 * PDUs.
+ 	 */
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	if (pdu_adv->type == PDU_ADV_TYPE_DIRECT_IND && !adv->interval) {
++		extern volatile uint32_t sosho_guard[6];
++
++		sosho_guard[4] = ull_filter_tgta_get(lll->rl_idx) ? 1U : 2U;
++	}
++#endif
+ 	hci_err = adv_scan_pdu_addr_update(adv, pdu_adv, pdu_scan);
+ 	if (hci_err) {
+ 		return hci_err;
+@@ -1155,7 +1162,14 @@
  		lll_hdr_init(&conn->lll, conn);
  
  		/* wait for stable clocks */
@@ -318,3 +334,23 @@
  		if (err) {
  			conn_release(adv);
  
+@@ -1341,12 +1355,18 @@
+ 			goto failure_cleanup;
+ 		}
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		/* Safety stop if the host's 180 ms fallback work runs late. */
++		const uint32_t direct_ms = 240U;
++#else
++		const uint32_t direct_ms = 1280U;
++#endif
+ 		ret_cb = TICKER_STATUS_BUSY;
+ 		ret = ticker_start(TICKER_INSTANCE_ID_CTLR,
+ 				   TICKER_USER_ID_THREAD,
+ 				   TICKER_ID_ADV_STOP, ticks_anchor,
+ 				   HAL_TICKER_US_TO_TICKS(ticks_slot_offset +
+-							  (1280 * 1000)),
++							  (direct_ms * 1000)),
+ 				   TICKER_NULL_PERIOD, TICKER_NULL_REMAINDER,
+ 				   TICKER_NULL_LAZY, TICKER_NULL_SLOT,
+ 				   ticker_stop_cb, adv,
