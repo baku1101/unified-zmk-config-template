@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>sosho ｜ 打鍵タイミング</title>
+<title>sosho ｜ 起動と打鍵のタイミング</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#142c31;font:15px/1.7 system-ui,"Yu Gothic UI",sans-serif;font-variant-numeric:tabular-nums}
 main{max-width:1060px;margin:auto;padding:34px 24px 54px}header,nav,.between{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -22,15 +22,16 @@ td:first-child,th:first-child{text-align:left}tr.current{background:#f1f5f6}tr.b
 </style>
 <main>
 <header><strong class="logo">sosho</strong><span class="tag">観測のみ　設定変更なし</span></header>
-<h1>打鍵タイミング</h1>
-<p>キーボード内で学習した結果を読み取ります。画面を閉じても観測は続きます。</p>
-<nav><button id="read" class="primary">USB で結果を読む</button><button id="save" disabled>集計を保存</button><label class="file">保存した集計を開く<input id="file" type="file" class="pick" accept=".json"></label><button id="demo">表示例</button></nav>
-<div id="status" role="status">右側を USB 接続し、DYA Studio を切断してから「USB で結果を読む」を押してください。</div>
+<h1>起動と打鍵のタイミング</h1>
+<p>右側が起動のたびに時間を記録します。画面を閉じても観測は続きます。</p>
+<nav><button id="boot" class="primary">起動記録を読む</button><button id="read">USB で結果を読む（打鍵）</button><button id="save" disabled>JSON を保存</button><label class="file">保存した記録を開く<input id="file" type="file" class="pick" accept=".json"></label><button id="demo">表示例</button></nav>
+<div id="status" role="status">右側を通常起動のまま USB 接続し、DYA Studio を切断してから読み取ってください。</div>
 <section id="view" hidden></section>
 <details class="guide" open id="guide"><summary>読み取り方と結果の見方</summary>
-<ol><li>右側を通常起動のまま USB 接続します。この版では Studio の解除キーを押す必要はありません。</li>
+<p>「起動記録を読む」で、今の起動と自動保存された過去の起動を比較できます。USB を抜いた状態で普段どおり使い、後で USB を接続してください。リセットや計測用の打鍵は不要です。</p>
+<ol><li>打鍵の学習結果も同じ USB 接続で確認できます。この版では Studio の解除キーを押す必要はありません。</li>
 <li>「USB で結果を読む」を押し、sosho のポートを選びます。読み取り後に自動で切断します。</li>
-<li>再起動すると学習は初期状態に戻ります。比較用に残す場合は、事前に「集計を保存」で JSON をダウンロードしてください。</li></ol>
+<li>再起動すると打鍵の学習は初期状態に戻ります。比較用に残す場合は、事前に「JSON を保存」を押してください。起動記録は自動保存されます。</li></ol>
 <p>キーの位置番号は最上段左端が 0 です。上から 12・12・12・8 キーの順で数えます。押下間隔は 15〜500 ms を対象とし、直近の変化を反映しやすい平均と、ゆっくり変化する平均を表示します。</p>
 <p>「打ち直し候補」は、直後の Backspace に続き、同じ操作で逆の判定が出た回数です。修正の意図を確定するものではありません。候補別の「判定が変わる」は変更の影響範囲、「修正と一致」は打ち直し前だけを逆の判定にできた回数です。</p>
 <p>候補別の数は新しい操作を重くした集計です。比較対象が実質 30 件以上、修正と一致する例が 3 件以上あり、他への影響が少ないときに参考候補を出します。2キー同時押しは起動後に読み取った定義の時間条件だけを比較します。</p>
@@ -100,6 +101,16 @@ class Studio {
   if(a[0]!==1||a[2]!==page||(page&&a[1]!==seq))throw Error('集計の世代が変わりました。再取得してください。');
   return a;
  }
+ async boots(){
+  await this.discover();
+  const boots=[];
+  for(let age=0;age<=6;age++){
+   const a=await this.page(240+age);
+   if(a[3]!==0x425401||![4,26].includes(a.length))throw Error('起動記録の形式が違います。');
+   if(a.length===26)boots.push(a);
+  }
+  return {boots};
+ }
  async snapshot(){
   await this.discover();
   let header=await this.page(0),rows=[];
@@ -145,7 +156,41 @@ function card(r){
  '<details '+(r[3]===6||r[16]!==2?'open':'')+'><summary>候補ごとの比較</summary><div class="scroll"><table><thead><tr><th>判定時間</th><th>判定が変わる</th><th>修正と一致</th></tr></thead><tbody>'+tab+'</tbody></table></div></details></article>';
 }
 function message(text,warn=false){$('status').textContent=text;$('status').className=warn?'warn':''}
+const missing=0xffffffff;
+const bootLabels=['カーネル初期化中の最初の記録','Bluetooth 初期化開始','Bluetooth 初期化完了','アプリ開始','設定の読み込み終了','LED の電池確認開始','最初の LED 点灯指示成功','Bluetooth 広告開始','左側の探索開始','最初のホスト接続','最後のホスト接続','暗号化成立','キーボード通知の準備完了','最初のキー押下を検知','最初のキーボード送信受付'];
+const bootStatus=['計測中','保存済み','保存失敗','設定読み込み失敗','保存中'];
+function bootView(boots){
+ if(!Array.isArray(boots)||!boots.length||boots.length>7)throw Error('起動記録がありません。');
+ const fmt=n=>n===missing?'—':n.toLocaleString('ja-JP')+' ms';
+ let line='',cards='';
+ for(const [i,r] of boots.entries()){
+  if(!Array.isArray(r)||r.length!==26||!r.every(v=>Number.isInteger(v)&&v>=0&&v<=missing)||
+     r[0]!==1||r[1]!==0||r[3]!==0x425401||r[5]>=bootStatus.length||
+     (i===0?r[2]!==240:r[2]<=boots[i-1][2]||r[2]>246||r[4]+r[2]-240!==boots[0][4]))
+    throw Error('起動記録の形式が違います。');
+  const t=r.slice(11),name='#'+r[4],power=r[6]===0?'電池':r[6]===1?'USB':'不明';
+  const times=bootLabels.map((label,j)=>[label,t[j]]).sort((a,b)=>a[1]-b[1]);
+  const span=Math.max(1,...t.filter(v=>v!==missing));
+  line+='<tr'+(i?'':' class="best"')+'><td>'+name+'</td><td>'+power+'</td>'+
+   [6,7,9,11,12,14].map(j=>'<td>'+fmt(t[j])+'</td>').join('')+'<td>'+r[8]+'</td></tr>';
+  const rows=times.map(([label,v])=>'<tr><td>'+label+'</td><td>'+
+   (v===missing?'':'<span class="track"><i style="width:'+Math.max(.5,v/span)+'%"></i></span>')+fmt(v)+'</td></tr>').join('');
+  cards+='<article><details '+(i?'':'open')+'><summary>'+name+'　'+power+'　'+bootStatus[r[5]]+'</summary>'+
+   '<p>観測時間 '+fmt(r[10])+'　ホスト接続 '+r[7]+' 回　切断 '+r[8]+' 回'+
+   (r[9]===missing?'':'　最後の切断理由 0x'+r[9].toString(16).toUpperCase())+'</p>'+
+   '<table><thead><tr><th>起動時の処理</th><th>起動時計からの経過</th></tr></thead><tbody>'+rows+'</tbody></table></details></article>';
+ }
+ return '<h2>右側の起動履歴</h2><p>右側のファームウェア内の時計を基準にしています。電源投入からブートローダーを通る時間は含みません。電源の種類は設定読み込み時点のものです。</p>'+
+ '<div class="scroll"><table style="white-space:nowrap"><thead><tr><th>起動</th><th style="width:auto">電源</th><th>LED</th><th>広告開始</th><th>初回接続</th><th>暗号化</th><th>通知準備</th><th>送信受付</th><th>切断回数</th></tr></thead><tbody>'+line+'</tbody></table></div>'+
+ '<p class="footer">「—」は観測なし。暗号化以降は最後の接続が対象です。通知準備は暗号化と通知登録の両方を確認した時点です。送信受付はキーボードの Bluetooth 処理がレポートを受け付けた時点で、PC の文字表示時刻とは異なります。</p>'+cards;
+}
 function show(data,source,demo=false){
+ if(data.boots){
+  const html=bootView(data.boots);
+  latest=demo?null:{boots:data.boots};
+  $('view').innerHTML=html;$('view').hidden=false;$('guide').open=false;$('save').disabled=demo;
+  message(source,demo);return;
+ }
  const {header:h,rows}=validate(data);latest=demo?null:{header:h,rows};
  let metric=(key,v)=>'<div><small>'+key+'</small><b>'+v+'</b></div>';
  let list=rows.slice().sort((a,b)=>(b[16]!==2)-(a[16]!==2)||(b[3]===6)-(a[3]===6)||b[8]-a[8]);
@@ -155,28 +200,30 @@ function show(data,source,demo=false){
  $('view').hidden=false;$('guide').open=false;$('save').disabled=demo;
  message(source+(h[9]?'　観測の一部が欠けています。':''),demo||!!h[9]);
 }
-$('read').onclick=async()=>{
+$('boot').onclick=()=>readDevice(true);
+$('read').onclick=()=>readDevice(false);
+async function readDevice(boot){
  if(!navigator.serial)return message('PC 版の Chrome、Edge または Vivaldi で開いてください。',true);
  let s=new Studio();
- for(let id of ['read','demo','file','save'])$(id).disabled=true;
+ for(let id of ['boot','read','demo','file','save'])$(id).disabled=true;
  message('読み取り中…　キーボードのポートを選んでください。');
  try{
   await s.open(port);port=s.port;
   if(!await s.unlocked())throw Error('旧版の Studio がロック中です。右側のファームウェアのバージョンをご確認ください。');
-  let data=await s.snapshot();
+  let data=boot?await s.boots():await s.snapshot();
   show(data,'実機から取得　'+new Date().toLocaleString('ja-JP')+'　再取得すると最新の結果に更新します。');
  }catch(e){
   port=null;
   message((e.name==='NotFoundError'?'ポートの選択をキャンセルしました。':e.name==='NetworkError'?'他のアプリがポートを使用していないか確認してください。':e.message)+(!$('view').hidden?'　以下は前回の表示です。':''),true);
  }finally{
-  await s.close();for(let id of ['read','demo','file'])$(id).disabled=false;$('save').disabled=!latest;
+  await s.close();for(let id of ['boot','read','demo','file'])$(id).disabled=false;$('save').disabled=!latest;
  }
 };
 $('save').onclick=()=>{
  if(!latest)return;
  const a=document.createElement('a');
  a.href=URL.createObjectURL(new Blob([JSON.stringify(latest)],{type:'application/json'}));
- a.download='sosho-shadow-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+ a.download=(latest.boots?'sosho-boot-':'sosho-shadow-')+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 };
 $('file').onchange=async e=>{
  try{const f=e.target.files[0];if(!f)return;if(f.size>65536)throw Error('size');

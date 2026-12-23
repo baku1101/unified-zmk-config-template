@@ -1,12 +1,12 @@
+#include "../src/sosho_boot.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../src/sosho_boot.h"
 
 int main(void) {
     struct boot_state state = {0};
     memset(state.r.ms, 0xff, sizeof(state.r.ms));
-    int host, split;
+    int host = 0, split = 0;
     boot_once(&state, POST_START, 0);
     boot_once(&state, POST_START, 300);
     assert(state.r.ms[POST_START] == 0);

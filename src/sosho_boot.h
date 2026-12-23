@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Times are milliseconds since Zephyr's system clock started. Zero is valid.
