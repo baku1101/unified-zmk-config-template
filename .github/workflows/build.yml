@@ -20,7 +20,6 @@ jobs:
           west zephyr-export
           git -C zmk apply ../../sosho.patch
           git -C zmk apply ../../timing.patch
-          git -C zmk apply ../../directed.patch
           git -C zephyr apply ../../profile.patch
           git -C zmk-rgbled-widget apply ../../led.patch
           git -C zmk-module-settings-rpc apply ../../settings.patch
@@ -28,6 +27,9 @@ jobs:
         run: |
           cd work
           python3 ../tests/extract.py zmk
+          python3 ../tests/filter_regression.py zephyr/subsys/bluetooth/controller/ll_sw/ull_filter.c
+          gcc -std=c11 -Wall -Werror filter_test.c -o filter-test
+          ./filter-test
           gcc -std=c11 -I. ../tests/test_motion.c -o motion-test
           gcc -std=c11 -I. ../tests/test_active_profile.c -o profile-test
           ./motion-test

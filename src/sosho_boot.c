@@ -31,10 +31,10 @@ static uint32_t previous;
 // RAM only. No setting names, addresses or key values. Keep the flash record unchanged.
 // [0] load, [1:3] LED wait end / sleeps, [3:7] first left and host CCC intervals,
 // [7] completed scan count, [8:24] first four scans, [24:26] GATT entry per role.
-static uint32_t profile[PROFILE_WORDS+13] = {
-    [0 ... 6] = BOOT_MISSING, [8 ... PROFILE_WORDS+12] = BOOT_MISSING
+static uint32_t profile[PROFILE_WORDS+11] = {
+    [0 ... 6] = BOOT_MISSING, [8 ... PROFILE_WORDS+10] = BOOT_MISSING
 };
-volatile uint32_t sosho_radio[15];
+volatile uint32_t sosho_radio[16];
 void sosho_probe(unsigned int index, uint32_t value) {
     if (index >= ARRAY_SIZE(profile) || atomic_get(&finished)) return;
     k_spinlock_key_t key = k_spin_lock(&lock);
@@ -58,10 +58,10 @@ uint32_t sosho_profile_read(uint32_t *out, bool detail) {
     if (detail) {
         memcpy(out, profile + PROFILE_WORDS, 11 * sizeof(*out));
         for (unsigned i = 0; i < 12; i++) out[11+i] = sosho_radio[i];
-        // Low word: 0 skipped, 1 started, otherwise 1 + errno. Bit 16: first
-        // accepted CONNECT_IND was directed. Do not expose any peer identifiers.
-        out[23] = (profile[37] == BOOT_MISSING ? 0U : profile[37]) | (sosho_radio[12] << 16);
-        out[24] = profile[38];
+        // Bit 17 identifies the shared-filter fix, bit 18 an identity match.
+        // Bits 19..31 count scans preserving a non-empty table before first acceptance.
+        out[23] = (1U << 17) | (sosho_radio[12] << 18) | (sosho_radio[15] << 19);
+        out[24] = state.r.ms[ADV_ON];
         out[25] = sosho_radio[13];
         out[26] = sosho_radio[14];
     } else {

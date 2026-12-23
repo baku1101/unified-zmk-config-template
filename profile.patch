@@ -95,7 +95,7 @@
 +#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
 +/* Single writer, no calls to the kernel or tracing inside radio interrupts.
 + * The timestamps are 24-bit RTC anchors, not Zephyr uptime. */
-+extern volatile uint32_t sosho_radio[15];
++extern volatile uint32_t sosho_radio[16];
 +#endif
  static void isr_rx(void *param)
  {
@@ -136,7 +136,7 @@
 +#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
 +		if (!sosho_radio[11] && sosho_radio[8]++ == 0U) {
 +			sosho_radio[9] = radio_tmr_start_get();
-+			sosho_radio[12] = tgt_addr != NULL;
++			sosho_radio[12] = !!devmatch_ok;
 +		}
 +#endif
  		ftr->ticks_anchor = radio_tmr_start_get();
@@ -171,20 +171,41 @@
  	return -EINVAL;
  }
  
---- a/subsys/bluetooth/controller/ll_sw/ull_adv.c
-+++ b/subsys/bluetooth/controller/ll_sw/ull_adv.c
-@@ -965,6 +965,14 @@
- 	/* Update Bluetooth Device address in advertising and scan response
- 	 * PDUs.
- 	 */
-+#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_BLE_ACTIVE_PROFILE_ONLY)
-+	/* Never fall back to broadcasting the selected peer's identity.
-+	 * Returning an error here selects ordinary filtered advertising. */
-+	if (pdu_adv->type == PDU_ADV_TYPE_DIRECT_IND &&
-+	    !ull_filter_tgta_get(lll->rl_idx)) {
-+		return BT_HCI_ERR_INVALID_PARAM;
+--- a/subsys/bluetooth/controller/ll_sw/ull_filter.c
++++ b/subsys/bluetooth/controller/ll_sw/ull_filter.c
+@@ -712,16 +712,25 @@
+ 
+ void ull_filter_scan_update(uint8_t scan_fp)
+ {
+-	/* Clear before populating filter */
+-	filter_clear(&fal_filter);
+-
+-	/* enabling advertising */
+-	if ((scan_fp & 0x1) &&
+-	    (!IS_ENABLED(CONFIG_BT_BROADCASTER) ||
+-	     !ull_adv_filter_pol_get(0))) {
+-		/* Filter Accept List not in use, update FAL */
+-		fal_update();
+-	}
++	/* Scanning for the other half can start while filtered advertising
++	 * is active. The advertiser still owns the shared hardware table.
++	 * HCI disallows changing its entries until this ownership ends.
++	 */
++	if (!IS_ENABLED(CONFIG_BT_BROADCASTER) || !ull_adv_filter_pol_get(0)) {
++		filter_clear(&fal_filter);
++		if (scan_fp & 0x1) {
++			fal_update();
++		}
++	}
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	else if (fal_filter.enable_bitmask) {
++		extern volatile uint32_t sosho_radio[16];
++
++		if (!sosho_radio[11] && !sosho_radio[8] && sosho_radio[15] < 8191U) {
++			sosho_radio[15]++;
++		}
 +	}
 +#endif
- 	hci_err = adv_scan_pdu_addr_update(adv, pdu_adv, pdu_scan);
- 	if (hci_err) {
- 		return hci_err;
+ 
+ 	/* Clear before populating rl filter */
+ 	filter_clear(&rl_filter);
