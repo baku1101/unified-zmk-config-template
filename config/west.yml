@@ -10,7 +10,9 @@ manifest:
     - name: zmk
       remote: cormoran
       revision: e5c9b6915b56801193e359dd9bad4a167ce0d1b8
-      import: app/west.yml
+      import:
+        file: app/west.yml
+        name-allowlist: [zephyr, zmk-studio-messages, nanopb, cmsis, cmsis_6, cmsis-dsp, hal_nordic, tinycrypt, mbedtls, segger, lvgl, picolibc]
     - name: zmk-feature-custom-settings
       remote: cormoran
       revision: c6a7fef3a3be3d3ace5de9a4b0628c6418cd1f3f
@@ -71,8 +73,5 @@ manifest:
     - name: zmk-rgbled-widget
       remote: caksoylar
       revision: e6b467792a1dabef8cfa5c9fd26bfefc9c16662b
-    - name: cirque-input-module
-      remote: petejohanson
-      revision: 0de55f36bc720b5be3d8880dc856d4d78baf5214
   self:
     path: config
