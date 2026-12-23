@@ -16,6 +16,11 @@ for side in ("R_trackball", "L_trackpad"):
     assert "CONFIG_ZMK_BLE_CLEAR_BONDS_ON_START=y" not in config
     assert "CONFIG_FLASH_LOAD_OFFSET=0x27000" in config
     if side.startswith("R"):
+        for expected in ("CONFIG_BT_SETTINGS=y", "CONFIG_SETTINGS_NVS=y",
+                         "# CONFIG_BT_SETTINGS_CCC_LAZY_LOADING is not set",
+                         "CONFIG_NVS_LOOKUP_CACHE=y", "CONFIG_NVS_LOOKUP_CACHE_SIZE=2048"):
+            assert expected in config, expected
+        print("PASS eager CCC restore and 2048-entry NVS lookup cache")
         assert b"sosho_scan_log" in (build / "zmk.elf").read_bytes()
         for line in config:
             if any(key in line for key in ("CONFIG_BT_SETTINGS_CCC_LAZY_LOADING",
