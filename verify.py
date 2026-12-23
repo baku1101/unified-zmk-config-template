@@ -22,7 +22,7 @@ for side in ("R_trackball", "L_trackpad"):
         dts = (build / "zephyr.dts").read_text()
         assert dts.count("sensor-bindings =") == 6, "Missing per-layer dial bindings"
         assert 'flavor = "hold-preferred"' in dts and "sosho_num" in dts
-        assert "hold-trigger-key-positions =" in dts
+        assert "hold-trigger-key-positions =" not in dts.split("sosho_num {",1)[1].split("};",1)[0]
         assert "force-awake;" in dts.split("trackball@0 {", 1)[1].split("};", 1)[0]
         assert "CONFIG_PMW3610=y" in config
     else:

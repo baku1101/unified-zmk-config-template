@@ -6,18 +6,30 @@
 #include <string.h>
 enum status { STATUS_UNDECIDED, STATUS_TAP, STATUS_HOLD_INTERRUPT, STATUS_HOLD_TIMER };
 enum decision_moment { HT_KEY_DOWN, HT_KEY_UP, HT_OTHER_KEY_DOWN, HT_OTHER_KEY_UP, HT_TIMER_EVENT, HT_QUICK_TAP };
-struct positional_config { int hold_trigger_key_positions_len; int *hold_trigger_key_positions; };
+static const int number_config, other_config;
+static const struct { const int *config; } thumb_device = {&number_config};
+#define sosho_num (&thumb_device)
 struct active_hold_tap {
     enum status status;
-    const struct positional_config *config;
-    int position_of_first_other_key_pressed;
+    const int *config;
+    int position_of_first_other_key_pressed, position, param_tap;
+    int64_t timestamp, thumb_deadline, work;
 };
+struct zmk_position_state_changed { int position; bool state; int64_t timestamp; };
+static int64_t now_ms;
+static int64_t k_uptime_get(void) { return now_ms; }
+static int k_work_reschedule(int64_t *work, int64_t delay) {
+    assert(delay > 0);
+    *work = now_ms + delay;
+    return 1;
+}
+static void decide_hold_tap(struct active_hold_tap *ht, enum decision_moment event);
+#define K_MSEC(x) x
 #include "hold.c"
 struct zmk_hid_mouse_report_body {uint8_t buttons; int16_t d_x, d_y, d_scroll_y, d_scroll_x;};
 #define CONFIG_ZMK_BLE_MOUSE_REPORT_QUEUE_SIZE 20
 #define K_MSGQ_DEFINE(name,type,len,align) static int name
 #define K_NO_WAIT 0
-#define K_MSEC(x) x
 #define LOG_DBG(...)
 #define BT_SECURITY_L2 2
 #define k_work_submit_to_queue(a,b) ((void)0)
@@ -54,7 +66,58 @@ static void move(int x,int y,int btn,int wh){
     assert(zmk_hog_send_mouse_report(&b)==0);
 }
 static void flush(void){num=0;send_mouse_report_callback(NULL);assert(!count);}
-int main(void){
+static void decide_hold_tap(struct active_hold_tap *ht, enum decision_moment event) {
+    if (ht->status == STATUS_UNDECIDED) decide_hold_preferred(ht, event);
+}
+
+static bool thumb_event(struct active_hold_tap *ht, int key, bool down, int at) {
+    struct zmk_position_state_changed ev = {key, down, ht->timestamp+at};
+    now_ms = ev.timestamp;
+    return sosho_thumb_pair(ht,&ev);
+}
+
+// Return whether this trace selects the number layer. Times relative to Space down.
+static int number_layer(int ed, int eu, int su) {
+    if (ed<0 || ed>=su) return 0;
+    struct active_hold_tap ht = {STATUS_UNDECIDED,&number_config,41,38,SPACE,1000,0,0};
+    assert(thumb_event(&ht,41,true,ed));
+    if (ed<125) {
+        assert(ht.status==STATUS_UNDECIDED && ht.work==1125);
+        if (eu<su && eu<125) {
+            assert(thumb_event(&ht,41,false,eu));
+            assert(ht.work==1000+(eu+10<125 ? eu+10 : 125));
+        }
+        if (sosho_thumb_expired(&ht,1000+su)) decide_hold_tap(&ht,HT_TIMER_EVENT);
+        decide_hold_tap(&ht,HT_KEY_UP);
+    }
+    return ht.status==STATUS_HOLD_TIMER;
+}
+static void test_thumb(void) {
+    assert(!number_layer(30,90,99) && number_layer(30,90,100));
+    assert(!number_layer(60,150,124) && number_layer(60,150,125));
+    assert(!number_layer(60,120,124) && number_layer(60,120,125));
+    assert(number_layer(130,165,150) && !number_layer(160,200,90));
+    assert(!number_layer(-30,70,80));
+    struct active_hold_tap ht={STATUS_UNDECIDED,&number_config,41,39,SPACE,1000,0,0};
+    assert(thumb_event(&ht,41,true,12) && thumb_event(&ht,41,false,70));
+    assert(thumb_event(&ht,41,true,74) && ht.work==1080);
+    assert(thumb_event(&ht,7,true,75) && ht.work==1080);
+    ht.config=&other_config;
+    assert(!thumb_event(&ht,41,true,12));
+    ht.config=&number_config;
+    for(int pos=0;pos<44;pos++){
+        if(pos==41)continue;
+        ht.position_of_first_other_key_pressed=pos;
+        assert(!thumb_event(&ht,pos,true,20));
+    }
+    puts("PASS 125 ms and 10 ms boundaries, repeated thumb, other bindings and positions");
+}
+int main(int argc, char **argv){
+    if (argc==2 && !strcmp(argv[1],"--replay")) {
+        int ed, eu, su;
+        while(scanf("%d%d%d",&ed,&eu,&su)==3) printf("%d\n",number_layer(ed,eu,su));
+        return 0;
+    }
     for(int pos=0;pos<44;pos++){
         assert(fast_space(pos,SPACE,1)==(pos==38 || pos==39));
         assert(!fast_space(pos,SPACE,2));
@@ -67,18 +130,7 @@ int main(void){
     t.status=STATUS_UNDECIDED;decide_hold_preferred(&t,HT_OTHER_KEY_DOWN);assert(t.status==STATUS_HOLD_INTERRUPT);
     t.status=STATUS_UNDECIDED;decide_hold_preferred(&t,HT_TIMER_EVENT);assert(t.status==STATUS_HOLD_TIMER);
     puts("PASS tap, interrupt before timer, hold deadline");
-    const struct positional_config cfg = {sizeof(triggers)/sizeof(triggers[0]), triggers};
-    for (int pos=0; pos<44; pos++) {
-        struct active_hold_tap key = {STATUS_UNDECIDED, &cfg, pos};
-        decide_hold_preferred(&key, HT_OTHER_KEY_DOWN);
-        decide_positional_hold(&key);
-        assert(key.status == (pos == 41 ? STATUS_TAP : STATUS_HOLD_INTERRUPT));
-    }
-    struct active_hold_tap held = {STATUS_UNDECIDED, &cfg, -1};
-    decide_hold_preferred(&held, HT_TIMER_EVENT);
-    decide_positional_hold(&held);
-    assert(held.status == STATUS_HOLD_TIMER);
-    puts("PASS Space-Enter roll, instant layer on other positions, deliberate long hold for zero");
+    test_thumb();
     for(int i=0;i<20;i++)move(4,-3,0,0);
     flush();assert(num==1 && output[0].d_x==80 && output[0].d_y==-60);
     move(1,1,0,0);move(1,1,1,0);move(2,2,1,0);move(0,0,1,1);move(0,0,0,0);flush();

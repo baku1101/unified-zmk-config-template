@@ -42,17 +42,14 @@ hold = (src / 'behaviors' / 'behavior_hold_tap.c').read_text()
 start = hold.index('static void decide_hold_preferred(')
 Path('hold.c').write_text(hold[start:hold.index('\n}', start)+2]+'\n')
 
-# Exercise ZMK's actual positional decision against this build's thumb key list.
+# Compile the production thumb deadline logic with a deterministic clock.
 keymap = (Path(__file__).resolve().parents[1] / "config/boards/shields/sosho/sosho.keymap").read_text()
 behavior = keymap.split("sosho_num: sosho_num {", 1)[1].split("};", 1)[0]
-positions = re.search(r"hold-trigger-key-positions\s*=\s*<([^>]+)>", behavior)[1].split()
-assert sorted(map(int, positions)) == [p for p in range(44) if p != 41]
+assert "hold-trigger-key-positions" not in behavior
 assert 'tapping-term-ms = <220>;' in behavior and 'flavor = "hold-preferred";' in behavior
-with Path("hold.c").open("a") as f:
-    f.write("static int triggers[] = {" + ",".join(positions) + "};\n")
-    start = hold.index('static bool is_first_other_key_pressed_trigger_key(')
-    end = hold.index('static void decide_hold_tap(', start)
-    f.write(hold[start:end])
+assert 'if (!sosho_thumb_pair(undecided_hold_tap, ev))' in hold
+assert 'sosho_thumb_expired(hold_tap, event.timestamp)' in hold
+assert 'active_hold_taps[i].thumb_deadline = 0;' in hold
 
 # Exercise the exact guard that switches between standard and fast Layer-Tap.
 start = hold.index('if ((event.position == ')
@@ -60,7 +57,9 @@ end = hold.index(' {',start)
 with Path("hold.c").open("a") as f:
     f.write("""
 #define SPACE 44
-#define DT_NODELABEL(x) 1
+#define DT_NODELABEL(x) x
+#define DT_NODE_EXISTS(x) 1
+#define lt 1
 #define DEVICE_DT_GET(x) (x)
 static int fast_space(int pos, int code, int dev) {
     struct { int position; } event={pos};
@@ -69,3 +68,7 @@ static int fast_space(int pos, int code, int dev) {
     return 0;
 }
 """)
+
+    start = hold.index('static bool sosho_thumb_pair(')
+    end = hold.index('static void decide_retro_tap(', start)
+    f.write(hold[start:end])
