@@ -4,7 +4,7 @@
 
 enum {
     SAVE_QUIET_MS = 15000, SAVE_MIN_MS = 300000, SAVE_MAX_MS = 600000,
-    SAVE_RETRY_MS = 60000, ROW_BYTES = 44, ROWS_PER_PAGE = 5,
+    SAVE_RETRY_MS = 60000, ROW_BYTES = 84, ROWS_PER_PAGE = 3,
     PAGE_BYTES = ROW_BYTES * ROWS_PER_PAGE,
     PAGES = (MAX_RULES + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE,
     HEADER_BYTES = 36
@@ -13,7 +13,7 @@ enum {
 struct checkpoint {
     uint8_t header[HEADER_BYTES];
     uint8_t pages[PAGES][PAGE_BYTES];
-    uint8_t received;
+    uint8_t received, legacy;
 };
 
 struct save_clock {
@@ -55,10 +55,14 @@ static inline uint32_t check_bytes(uint32_t crc, const uint8_t *p, size_t len) {
 static inline unsigned page_count(unsigned rows) {
     return (rows + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE;
 }
+static inline bool legacy_format(const struct checkpoint *s) {return s->header[3]=='1';}
+static inline unsigned stored_pages(const struct checkpoint *s) {
+    return legacy_format(s) ? (s->header[4]+4U)/5 : page_count(s->header[4]);
+}
 static inline uint32_t checkpoint_crc(const struct checkpoint *s) {
     uint32_t crc = check_bytes(UINT32_MAX, s->header, HEADER_BYTES - 4);
-    for (unsigned i=0; i<page_count(s->header[4]); i++)
-        crc = check_bytes(crc, s->pages[i], PAGE_BYTES);
+    for (unsigned i=0; i<stored_pages(s); i++)
+        crc = check_bytes(crc, s->pages[i], legacy_format(s) ? 220 : PAGE_BYTES);
     return ~crc;
 }
 static inline void pack_row(uint8_t *p, const struct rule *r) {
@@ -89,23 +93,66 @@ static inline bool unpack_row(struct rule *r, const uint8_t *p) {
     }
     return true;
 }
+static inline void pack_extended(uint8_t *p, const struct rule *r) {
+    pack_row(p,r);
+    const struct evaluation *e=&r->eval;
+    uint16_t a[]={e->n,e->repairs,e->before,e->before_repairs,e->after,e->after_repairs,
+                  e->trials,e->reversions,e->changed[0],e->changed[1],e->changed[2],e->changed[3],
+                  e->helps[0],e->helps[1],e->helps[2],e->helps[3]};
+    for(unsigned j=0;j<16;j++){p[44+j*2]=(uint8_t)a[j];p[45+j*2]=(uint8_t)(a[j]>>8);}
+    p[76]=e->delta+15;p[77]=e->grace+5;p[78]=e->previous+15;p[79]=e->previous_grace+5;
+    p[80]=e->testing;p[81]=e->cooldown;p[82]=e->result;
+}
+static inline bool unpack_extended(struct rule *r,const struct checkpoint *s,unsigned i) {
+    memset(r,0,sizeof(*r));
+    if (legacy_format(s)) {
+        if (!unpack_row(r,s->pages[i/5]+(i%5)*44)) return false;
+        // Old Hold-Tap candidate steps were 10 ms. Never relabel those counts.
+        if (r->kind!=THUMBS && r->kind!=COMBO) reset_window(r);
+        return true;
+    }
+    const uint8_t *p=s->pages[i/ROWS_PER_PAGE]+(i%ROWS_PER_PAGE)*ROW_BYTES;
+    if(!unpack_row(r,p)) return false;
+    struct evaluation *e=&r->eval;
+    uint16_t a[16];
+    for(unsigned j=0;j<16;j++)a[j]=p[44+j*2]|(p[45+j*2]<<8);
+    e->n=a[0];e->repairs=a[1];e->before=a[2];e->before_repairs=a[3];
+    e->after=a[4];e->after_repairs=a[5];e->trials=a[6];e->reversions=a[7];
+    for(unsigned j=0;j<4;j++){
+        e->changed[j]=a[8+j];e->helps[j]=a[12+j];
+        if(e->changed[j]>e->n || e->helps[j]>e->repairs)return false;
+    }
+    e->delta=(int)p[76]-15;e->grace=(int)p[77]-5;
+    e->previous=(int)p[78]-15;e->previous_grace=(int)p[79]-5;
+    e->testing=p[80];e->cooldown=p[81];e->result=p[82];
+    return valid_delta(e->delta,e->grace,r->kind) &&
+        valid_delta(e->previous,e->previous_grace,r->kind) &&
+        (adjustable(r) || (!e->delta && !e->grace && !e->testing)) &&
+        e->n<=1024 && e->repairs<=e->n && e->before<=1024 && e->before_repairs<=e->before &&
+        e->after<=300 && e->after_repairs<=e->after && e->reversions<=e->trials &&
+        e->testing<=1 && e->result<=2 && e->cooldown<=100 &&
+        (!e->testing || (e->before>=100 && e->before_repairs>=5 && e->trials && !e->cooldown));
+}
 static inline void pack_stats(struct checkpoint *s, const struct learner *m, uint32_t seq) {
     memset(s,0,sizeof(*s));
-    memcpy(s->header,"SL01",4);
+    memcpy(s->header,"SL02",4);
+    s->header[5]=m->paused;
     s->header[4]=m->count;
     put32(s->header+8,seq); put32(s->header+12,m->presses);
     put32(s->header+16,m->intervals); put32(s->header+20,m->overlaps);
     put32(s->header+24,m->slow16); put32(s->header+28,m->skipped);
     for (unsigned i=0;i<m->count;i++)
-        pack_row(s->pages[i/ROWS_PER_PAGE]+(i%ROWS_PER_PAGE)*ROW_BYTES, &m->rules[i]);
+        pack_extended(s->pages[i/ROWS_PER_PAGE]+(i%ROWS_PER_PAGE)*ROW_BYTES, &m->rules[i]);
 }
 static inline bool good_checkpoint(const struct checkpoint *s) {
-    if (memcmp(s->header,"SL01",4) || s->header[4]>MAX_RULES) return false;
-    unsigned mask=(1U<<page_count(s->header[4]))-1;
+    if ((memcmp(s->header,"SL01",4) && memcmp(s->header,"SL02",4)) ||
+        s->header[4]>MAX_RULES || s->header[5]>1) return false;
+    unsigned mask=(1U<<stored_pages(s))-1;
+    if ((s->legacy & mask)!=(legacy_format(s)?mask:0)) return false;
     if ((s->received & mask)!=mask || get32(s->header+32)!=checkpoint_crc(s)) return false;
     struct rule temp;
     for (unsigned i=0;i<s->header[4];i++)
-        if (!unpack_row(&temp,s->pages[i/ROWS_PER_PAGE]+(i%ROWS_PER_PAGE)*ROW_BYTES))
+        if (!unpack_extended(&temp,s,i))
             return false;
     return true;
 }
@@ -120,11 +167,12 @@ static inline int pick_checkpoint(const struct checkpoint *banks) {
 static inline void restore_stats(struct learner *m, const struct checkpoint *s) {
     memset(m,0,sizeof(*m));
     m->count=s->header[4];
+    m->paused=s->header[5];
     m->presses=get32(s->header+12); m->intervals=get32(s->header+16);
     m->overlaps=get32(s->header+20); m->slow16=get32(s->header+24);
     m->skipped=get32(s->header+28);
     for (unsigned i=0;i<m->count;i++)
-        unpack_row(&m->rules[i],s->pages[i/ROWS_PER_PAGE]+(i%ROWS_PER_PAGE)*ROW_BYTES);
+        unpack_extended(&m->rules[i],s,i);
 }
 
 typedef int (*store_writer)(const char *,const void *,size_t);

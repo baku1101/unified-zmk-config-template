@@ -29,7 +29,7 @@ static void test_feedback(void) {
         tap(t,195); erase(t+280); tap(t+450,265);
     }
     assert(r->retried==6 && r->erased==6 && suggestion(r)==1);
-    assert(r->helps[1]==6 && r->helps[3]==0 && threshold(r,1)==190);
+    assert(r->helps[1]==6 && r->helps[3]==0 && threshold(r,1)==195);
     tap(50000,195); erase(50300); tap(50400,190);
     tap(53000,195); erase(54000); tap(54100,285);
     tap(57000,195); edge(57200,11,true); edge(57250,11,false); erase(57300);

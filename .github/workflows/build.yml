@@ -19,6 +19,7 @@ jobs:
           west update --narrow --fetch-opt=--filter=tree:0
           west zephyr-export
           git -C zmk apply ../../sosho.patch
+          git -C zmk-feature-runtime-combo apply ../../combo.patch
           git -C zmk apply ../../timing.patch
           git -C zmk apply ../../split-start.patch
           git -C zephyr apply ../../profile.patch

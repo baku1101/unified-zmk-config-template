@@ -1,4 +1,4 @@
-// Read-only timing observer. No ZMK calls or keycodes in the learning engine.
+// Timing learner. No ZMK calls or keycodes in the learning engine.
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
@@ -12,6 +12,14 @@ struct sample {
     uint8_t kind, pos, layer, flags;
 };
 enum { HELD = 1, FORCED = 2 };
+// Candidate counts for one stable period, separate from the short moving window.
+// Each trial freezes its baseline; completed comparisons survive later observations.
+struct evaluation {
+    uint16_t n, repairs, changed[4], helps[4];
+    uint16_t before, before_repairs, after, after_repairs, trials, reversions;
+    int8_t delta, grace, previous, previous_grace;
+    uint8_t testing, cooldown, result, reserved;
+};
 struct rule {
     uint8_t kind, pos, partner;
     uint16_t term;
@@ -19,6 +27,7 @@ struct rule {
     uint32_t avg16;
     // Effective counts, halved every 64 observations once the window fills.
     uint16_t weight, evidence, changed[CHOICES], helps[CHOICES];
+    struct evaluation eval;
 };
 struct pair { uint32_t layers; uint16_t term; uint8_t a, b; };
 struct trial {
@@ -41,6 +50,7 @@ struct learner {
     uint8_t count, pairs;
     struct pair combo[MAX_PAIRS];
     struct rule rules[MAX_RULES];
+    bool paused, republish;
 };
 
 static inline uint32_t smooth(uint32_t mean16, uint32_t v, unsigned period) {
@@ -52,8 +62,7 @@ static inline unsigned choices(const struct rule *r) { return r->kind == THUMBS 
 
 // First five alternatives move the main timer. Last two vary only the release grace.
 static inline unsigned threshold(const struct rule *r, unsigned i) {
-    int step = r->kind == COMBO || r->kind == THUMBS ? 5 : 10;
-    int ms = r->term + (i < 5 ? ((int)i - 2) * step : 0);
+    int ms = r->term + r->eval.delta + (i < 5 ? ((int)i - 2) * 5 : 0);
     return ms > 0 ? (unsigned)ms : 1U;
 }
 
@@ -61,7 +70,7 @@ static inline bool predict(const struct rule *r, unsigned i, unsigned duration, 
     unsigned ms = threshold(r, i);
     if (r->kind == COMBO) return duration < ms;
     if (r->kind == THUMBS) {
-        unsigned grace = i == 5 ? 5 : i == 6 ? 15 : 10;
+        unsigned grace = 10 + r->eval.grace + (i == 5 ? -5 : i == 6 ? 5 : 0);
         if (right_up + grace < ms) ms = right_up + grace;
     }
     return duration >= ms;
@@ -79,6 +88,8 @@ static inline struct rule *get_rule(struct learner *m, uint8_t kind, uint8_t pos
     r->kind = kind; r->pos = pos; r->partner = partner; r->term = term;
     return r;
 }
+
+#include "sosho_adapt.h"
 
 static inline void observe_trial(struct learner *m, struct rule *r, uint32_t at,
                                  unsigned ms, unsigned right_up, bool positive, bool forced) {
@@ -113,13 +124,18 @@ static inline void observe_trial(struct learner *m, struct rule *r, uint32_t at,
     k->undo.valid = false;
     // A single Backspace is never a training label. Require an immediate opposite
     // retry of the same rule. Credit only candidates that also preserve the retry.
-    if (undo.valid && undo.id == now.id && at - undo.at <= 1500 &&
-        k->seq - undo.seq <= 2 && undo.positive != now.positive) {
+    bool repair = undo.valid && undo.id == now.id && at - undo.at <= 1500 &&
+                  k->seq - undo.seq <= 2 && undo.positive != now.positive;
+    if (repair) {
         r->retried++; r->evidence++;
         for (unsigned i = 0; i < choices(r); ++i)
             if ((undo.mask & (1U << i)) && !(now.mask & (1U << i))) r->helps[i]++;
     }
     k->last = now;
+    if (!m->paused && evaluate(r, now.mask, repair, repair ? undo.mask & ~now.mask : 0)) {
+        m->republish=true;
+        k->last.valid = false;
+    }
 }
 
 // Conservative ranking. Each likely repair offsets up to eight unlabelled changes.
@@ -170,7 +186,7 @@ static inline void observe(struct learner *m, struct sample e) {
                 if ((p->a == e.pos && p->b == k->last_pos) ||
                     (p->b == e.pos && p->a == k->last_pos)) {
                     struct rule *r = get_rule(m, COMBO, p->a, p->b, p->term);
-                    observe_trial(m, r, e.at, gap, 0, gap < p->term, false);
+                    observe_trial(m, r, e.at, gap, 0, r && predict(r,2,gap,0), false);
                     break;
                 }
             }
@@ -193,7 +209,10 @@ static inline void observe(struct learner *m, struct sample e) {
     }
     struct rule *r = get_rule(m, e.kind, e.pos, e.kind == THUMBS ? 41 : NO_KEY, e.term);
     struct trial previous = k->last;
-    observe_trial(m, r, e.at, e.elapsed, right, (e.flags & HELD) != 0, (e.flags & FORCED) != 0);
+    // For decisions the layer byte carries the offset captured at key-down.
+    bool stale = r && e.layer != policy_code(&r->eval);
+    observe_trial(m, r, e.at, e.elapsed, right, (e.flags & HELD) != 0,
+                  stale || (e.flags & FORCED) != 0);
     // The Enter replay of a Space tap belongs to that same trial.
     if (e.pos == 41 && previous.valid && m->rules[previous.id].kind == THUMBS &&
         previous.seq == k->seq) k->last = previous;

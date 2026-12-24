@@ -1,0 +1,33 @@
+--- a/src/runtime_combo/runtime_combo.c
++++ b/src/runtime_combo/runtime_combo.c
+@@ -844,9 +844,17 @@
+     return runtime_combo_global_cache;
+ }
+ 
+-static uint16_t effective_timeout_ms(const struct zmk_runtime_combo_config *combo,
+-                                     const struct zmk_runtime_combo_global_settings *global) {
+-    return combo->timeout_ms != 0 ? combo->timeout_ms : global->timeout_ms;
++#if defined(SOSHO_SHADOW)
++#include "sosho_watch.h"
++#endif
++static uint16_t effective_timeout_ms(const struct zmk_runtime_combo_config *combo,
++                                     const struct zmk_runtime_combo_global_settings *global) {
++    uint16_t ms = combo->timeout_ms != 0 ? combo->timeout_ms : global->timeout_ms;
++#if defined(SOSHO_SHADOW)
++    if (combo->key_position_len == 2)
++        return sosho_combo_timeout(combo->key_positions[0],combo->key_positions[1],ms);
++#endif
++    return ms;
+ }
+ 
+ static uint16_t
+@@ -1132,6 +1140,9 @@
+         return ZMK_EV_EVENT_BUBBLE;
+     }
+ 
++#if defined(SOSHO_SHADOW)
++    if (!pending_count) sosho_combo_begin();
++#endif
+     pending_keys[pending_count++] = copy_raised_zmk_position_state_changed(data);
+ 
+     struct zmk_runtime_combo_global_settings global = runtime_combo_cached_global_settings();

@@ -5,6 +5,7 @@
 #include "sosho_store.h"
 #include <zephyr/sys/byteorder.h>
 #include <zmk/keymap.h>
+#include <zmk/usb.h>
 #include <zmk/workqueue.h>
 #include <zmk/studio/custom.h>
 #include <cormoran/runtime_combo/runtime_combo.h>
@@ -19,6 +20,45 @@ static atomic_val_t seen_drops;
 static bool initialized;
 K_MSGQ_DEFINE(samples, sizeof(struct sample), 48, 4);
 K_MUTEX_DEFINE(stats_lock);
+
+// One atomic word per rule. Input code never locks the model or touches flash.
+// Clip to supported 10-bit base terms, 6-bit positions, 3-bit kind and 5-bit code.
+static atomic_t published[MAX_RULES];
+static uint32_t pending_policy[MAX_RULES];
+static uint32_t rule_key(unsigned kind,unsigned a,unsigned b,unsigned term) {
+    return (kind-LAYER_TAP+1U)<<22 | (a<<16) | ((b&63U)<<10) | term;
+}
+static void publish_policy(void) {
+    for (unsigned i=0;i<MAX_RULES;i++) {
+        const struct rule *r=&model.rules[i];
+        uint32_t value=0;
+        if (!model.paused && i<model.count && adjustable(r) && policy_code(&r->eval))
+            value=rule_key(r->kind,r->pos,r->partner,r->term) | ((uint32_t)policy_code(&r->eval)<<25);
+        atomic_set(&published[i],value);
+    }
+}
+uint8_t sosho_timing(uint32_t pos,int base,bool layer,bool modifier,bool thumbs) {
+    if (pos>=POSITIONS || base<1 || base>1000) return 0;
+    unsigned kind=thumbs?THUMBS:layer?LAYER_TAP:modifier?MOD_TAP:OTHER_TAP;
+    uint32_t key=rule_key(kind,pos,thumbs?41:NO_KEY,base);
+    for (unsigned i=0;i<MAX_RULES;i++) {
+        uint32_t v=(uint32_t)atomic_get(&published[i]);
+        if ((v&0x1ffffffU)==key) return v>>25;
+    }
+    return 0;
+}
+void sosho_combo_begin(void) {
+    for (unsigned i=0;i<MAX_RULES;i++) pending_policy[i]=(uint32_t)atomic_get(&published[i]);
+}
+uint16_t sosho_combo_timeout(uint32_t a,uint32_t b,uint16_t base) {
+    if (a>=POSITIONS || b>=POSITIONS || base<20 || base>500) return base;
+    uint32_t key=rule_key(COMBO,a,b,base);
+    for (unsigned i=0;i<MAX_RULES;i++) {
+        uint32_t v=pending_policy[i];
+        if ((v&0x1ffffffU)==key) return base+sosho_shift(v>>25);
+    }
+    return base;
+}
 
 static void load_pairs(void) {
     struct zmk_runtime_combo_global_settings global = {0};
@@ -64,9 +104,12 @@ static int load_entry(const char *name, size_t len, settings_read_cb read_cb, vo
             memset(b->header, 0, HEADER_BYTES);
             invalid_banks++;
         }
-    } else if (name[1] >= '0' && name[1] < '0' + PAGES && len == PAGE_BYTES) {
+    } else if (name[1] >= '0' && name[1] < '0' + PAGES && (len == PAGE_BYTES || len == 220)) {
         unsigned page = name[1] - '0';
-        if (read_cb(arg, b->pages[page], len) == PAGE_BYTES) b->received |= 1U << page;
+        if (read_cb(arg, b->pages[page], len) == (int)len) {
+            b->received |= 1U << page;
+            if (len==220) b->legacy |= 1U << page;
+        }
     }
     return 0; // A bad learning record must never stop unrelated settings loading.
 }
@@ -84,6 +127,7 @@ static int restore_learning(void) {
         saved_presses = model.presses;
         restored = true;
     }
+    publish_policy();
     atomic_set(&ready, 1);
     k_mutex_unlock(&stats_lock);
     if (k_msgq_num_used_get(&samples))
@@ -109,6 +153,7 @@ static void process_samples(unsigned limit) {
             break;
         }
         observe(&model, e);
+        if(model.republish) { publish_policy(); model.republish=false; }
         if (e.kind != RAW_UP) {
             edits++;
             changed_at(&clock_state, k_uptime_get());
@@ -189,10 +234,11 @@ void sosho_position(uint32_t pos, bool down, uint32_t at) {
 void sosho_erase(uint32_t at) { offer((struct sample){.at=at, .kind=ERASE}); }
 
 void sosho_decision(uint32_t pos, uint32_t at, uint32_t duration, uint16_t term,
-                    bool layer, bool modifier, bool thumbs, bool held, bool forced) {
+                    bool layer, bool modifier, bool thumbs, bool held, bool forced, uint8_t code) {
     if (pos >= POSITIONS || duration > UINT16_MAX) return;
     offer((struct sample){.at=at, .pos=pos, .elapsed=duration, .term=thumbs ? 135 : term,
                           .kind=thumbs ? THUMBS : layer ? LAYER_TAP : modifier ? MOD_TAP : OTHER_TAP,
+                          .layer=code,
                           .flags=(held ? HELD : 0) | (forced ? FORCED : 0)});
 }
 
@@ -266,9 +312,43 @@ static bool read_shadow(const zmk_custom_CallRequest *req, pb_callback_t *res) {
         word(model.skipped); word(model.pairs); word(k_uptime_get_32() / 1000);
         word(sequence); word(restored); word(saved_presses); word(clock_state.dirty);
         word(save_error); word(invalid_banks);
+        word(0x414401); word(model.paused);
         row_count = model.count;
         memcpy(frozen, model.rules, sizeof(frozen));
         k_mutex_unlock(&stats_lock);
+    } else if (page == 253 && zmk_usb_is_powered()) {
+        uint32_t command=sys_get_le32(req->payload.bytes+1);
+        if ((command!=0x414400 && command!=0x414401) || !atomic_get(&ready) ||
+            k_mutex_lock(&stats_lock,K_MSEC(80))) return false;
+        bool pause=command==0x414400;
+        if (model.paused!=pause) {
+            model.paused=pause;
+            for(unsigned i=0;i<model.count;i++){
+                struct rule *r=&model.rules[i];
+                reset_window(r);
+                r->eval.delta=r->eval.grace=r->eval.previous=r->eval.previous_grace=0;
+                r->eval.testing=r->eval.cooldown=r->eval.result=0;
+                r->eval.before=r->eval.before_repairs=r->eval.after=r->eval.after_repairs=0;
+            }
+            model.keys.last.valid=model.keys.undo.valid=false;
+            publish_policy(); edits++; changed_at(&clock_state,k_uptime_get());
+        }
+        k_mutex_unlock(&stats_lock);
+        checkpoint_learning(true);
+        word(command); word(page); word(save_error);
+    } else if (page>64 && page<=64+MAX_RULES) {
+        unsigned row=page-65;
+        if (row>=row_count || sys_get_le32(req->payload.bytes+1)!=generation) return false;
+        const struct rule *r=&frozen[row];
+        const struct evaluation *e=&r->eval;
+        word(generation); word(page); word(adjustable(r));
+        word(r->term+e->delta); word(10+e->grace);
+        word(e->n); word(e->repairs); word(e->trials); word(e->reversions);
+        word(e->testing); word(e->cooldown); word(e->result);
+        word(e->before); word(e->before_repairs);
+        word(e->testing?e->n:e->after); word(e->testing?e->repairs:e->after_repairs);
+        word(r->term+e->previous); word(10+e->previous_grace);
+        for(unsigned i=0;i<4;i++){word(e->changed[i]);word(e->helps[i]);}
     } else {
         if (page > row_count || sys_get_le32(req->payload.bytes + 1) != generation) return false;
         const struct rule *r = &frozen[page - 1];

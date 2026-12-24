@@ -102,7 +102,7 @@ for side in ("R_trackball", "L_trackpad"):
     assert (b"sosho__shadow\x00" in data) == side.startswith("R")
     if side.startswith("R"):
         symbols = (build / "zmk.elf").read_bytes()
-        for sym in ("sosho_position", "sosho_erase", "sosho_decision", "sosho_before_restart", "restore_learning", "save_worker"):
+        for sym in ("sosho_timing","sosho_combo_begin","sosho_combo_timeout","sosho_position", "sosho_erase", "sosho_decision", "sosho_before_restart", "restore_learning", "save_worker"):
             assert sym.encode() + b"\x00" in symbols, sym
     assert image and len(image) % 512 == 0
     for index in range(len(image) // 512):

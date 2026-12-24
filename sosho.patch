@@ -558,26 +558,54 @@
  #include <zmk/endpoints.h>
  #include <zmk/event_manager.h>
  #include <zmk/events/position_state_changed.h>
-@@ -88,6 +91,7 @@
+@@ -88,6 +91,8 @@
      const struct behavior_hold_tap_config *config;
      struct k_work_delayable work;
      bool work_is_cancelled;
++    uint8_t time_code, pair_code;
 +    int64_t thumb_deadline; // 0 until the second thumb actually joins Space
  
      // initialized to -1, which is to be interpreted as "no other key has been pressed yet"
      int32_t position_of_first_other_key_pressed;
-@@ -270,6 +274,7 @@
+@@ -270,6 +275,26 @@
          active_hold_taps[i].param_hold = param_hold;
          active_hold_taps[i].param_tap = param_tap;
          active_hold_taps[i].timestamp = event->timestamp;
 +        active_hold_taps[i].thumb_deadline = 0;
++        active_hold_taps[i].time_code = active_hold_taps[i].pair_code = 0;
++#if defined(SOSHO_SHADOW)
++        bool is_layer = false, is_modifier = false;
++#if DT_NODE_EXISTS(DT_NODELABEL(lt))
++        is_layer = config == DEVICE_DT_GET(DT_NODELABEL(lt))->config;
++#endif
++#if DT_NODE_EXISTS(DT_NODELABEL(mt))
++        is_modifier = config == DEVICE_DT_GET(DT_NODELABEL(mt))->config;
++#endif
++#if DT_NODE_EXISTS(DT_NODELABEL(sosho_num))
++        if (config == DEVICE_DT_GET(DT_NODELABEL(sosho_num))->config) {
++            is_layer = true;
++            active_hold_taps[i].pair_code = sosho_timing(event->position,135,true,false,true);
++        }
++#endif
++        if (!config->retro_tap)
++            active_hold_taps[i].time_code = sosho_timing(event->position,config->tapping_term_ms,
++                                                         is_layer,is_modifier,false);
++#endif
          active_hold_taps[i].position_of_first_other_key_pressed = -1;
          return &active_hold_taps[i];
      }
-@@ -576,6 +581,43 @@
+@@ -576,6 +601,55 @@
      release_captured_events();
  }
  
++static int live_term(const struct active_hold_tap *ht) {
++#if defined(SOSHO_SHADOW)
++    return ht->config->tapping_term_ms + sosho_shift(ht->time_code);
++#else
++    return ht->config->tapping_term_ms;
++#endif
++}
++
 +// Called after capturing a position. Keep the original key events in ZMK's
 +// queue: a tap replays them on the base layer, a hold on the user's number
 +// layer. Do not synthesize keycodes or alter unrelated Layer-Taps.
@@ -590,11 +618,15 @@
 +        return false;
 +    }
 +
-+    // Earlier of Space-down + 135 ms and first Enter-up + 10 ms.
++    int main_ms = 135, grace_ms = 10;
++#if defined(SOSHO_SHADOW)
++    main_ms += sosho_shift(ht->pair_code);
++    grace_ms = sosho_grace(ht->pair_code);
++#endif
 +    // A third key or a repeat must never postpone an existing decision.
-+    int64_t deadline = ht->thumb_deadline ? ht->thumb_deadline : ht->timestamp + 135;
-+    if (ev->position == 41 && !ev->state && ev->timestamp + 10 < deadline) {
-+        deadline = ev->timestamp + 10;
++    int64_t deadline = ht->thumb_deadline ? ht->thumb_deadline : ht->timestamp + main_ms;
++    if (ev->position == 41 && !ev->state && ev->timestamp + grace_ms < deadline) {
++        deadline = ev->timestamp + grace_ms;
 +    }
 +    int64_t left = deadline - k_uptime_get();
 +    if (ev->timestamp >= deadline || left <= 0) {
@@ -618,7 +650,7 @@
  static void decide_retro_tap(struct active_hold_tap *hold_tap) {
      if (!hold_tap->config->retro_tap) {
          return;
-@@ -610,6 +652,15 @@
+@@ -610,6 +684,15 @@
      const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
      const struct behavior_hold_tap_config *cfg = dev->config;
  
@@ -634,13 +666,22 @@
      if (undecided_hold_tap != NULL) {
          LOG_DBG("ERROR another hold-tap behavior is undecided.");
          // if this happens, make sure the behavior events occur AFTER other position events.
-@@ -653,13 +704,34 @@
+@@ -636,7 +719,7 @@
+ 
+     // if this behavior was queued we have to adjust the timer to only
+     // wait for the remaining time.
+-    int32_t tapping_term_ms_left = (hold_tap->timestamp + cfg->tapping_term_ms) - k_uptime_get();
++    int32_t tapping_term_ms_left = (hold_tap->timestamp + live_term(hold_tap)) - k_uptime_get();
+     k_work_schedule(&hold_tap->work, K_MSEC(tapping_term_ms_left));
+ 
+     return ZMK_BEHAVIOR_OPAQUE;
+@@ -653,13 +736,35 @@
      // If these events were queued, the timer event may be queued too late or not at all.
      // We insert a timer event before the TH_KEY_UP event to verify.
      int work_cancel_result = k_work_cancel_delayable(&hold_tap->work);
 -    if (event.timestamp > (hold_tap->timestamp + hold_tap->config->tapping_term_ms)) {
 +    if (sosho_thumb_expired(hold_tap, event.timestamp) ||
-+        event.timestamp > (hold_tap->timestamp + hold_tap->config->tapping_term_ms)) {
++        event.timestamp > (hold_tap->timestamp + live_term(hold_tap))) {
          decide_hold_tap(hold_tap, HT_TIMER_EVENT);
      }
  
@@ -665,23 +706,24 @@
 +    sosho_decision(event.position, event.timestamp, event.timestamp - hold_tap->timestamp,
 +                   hold_tap->config->tapping_term_ms, layer, modifier, thumbs,
 +                   hold_tap->status != STATUS_TAP,
-+                   hold_tap->status == STATUS_HOLD_INTERRUPT || hold_tap->config->retro_tap);
++                   hold_tap->status == STATUS_HOLD_INTERRUPT || hold_tap->config->retro_tap,
++                   thumbs ? hold_tap->pair_code : hold_tap->time_code);
 +#endif
  
      if (hold_tap->config->hold_while_undecided && hold_tap->config->hold_while_undecided_linger) {
          release_hold_binding(hold_tap);
-@@ -766,8 +838,8 @@
+@@ -766,8 +871,8 @@
      // If these events were queued, the timer event may be queued too late or not at all.
      // We make a timer decision before the other key events are handled if the timer would
      // have run out.
 -    if (ev->timestamp >
 -        (undecided_hold_tap->timestamp + undecided_hold_tap->config->tapping_term_ms)) {
 +    if (sosho_thumb_expired(undecided_hold_tap, ev->timestamp) ||
-+        ev->timestamp > (undecided_hold_tap->timestamp + undecided_hold_tap->config->tapping_term_ms)) {
++        ev->timestamp > (undecided_hold_tap->timestamp + live_term(undecided_hold_tap))) {
          decide_hold_tap(undecided_hold_tap, HT_TIMER_EVENT);
      }
  
-@@ -790,7 +862,9 @@
+@@ -790,7 +895,9 @@
          .data = {.position = copy_raised_zmk_position_state_changed(ev)},
      };
      capture_event(&capture);

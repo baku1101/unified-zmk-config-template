@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <errno.h>
 #include <string.h>
+#include "../src/sosho_watch.h"
+#define SOSHO_SHADOW 1
 enum status { STATUS_UNDECIDED, STATUS_TAP, STATUS_HOLD_INTERRUPT, STATUS_HOLD_TIMER };
 enum decision_moment { HT_KEY_DOWN, HT_KEY_UP, HT_OTHER_KEY_DOWN, HT_OTHER_KEY_UP, HT_TIMER_EVENT, HT_QUICK_TAP };
 static const int number_config, other_config;
@@ -14,6 +16,7 @@ struct active_hold_tap {
     const int *config;
     int position_of_first_other_key_pressed, position, param_tap;
     int64_t timestamp, thumb_deadline, work;
+    uint8_t pair_code;
 };
 struct zmk_position_state_changed { int position; bool state; int64_t timestamp; };
 static int64_t now_ms;
@@ -93,6 +96,10 @@ static int number_layer(int ed, int eu, int su) {
     return ht.status==STATUS_HOLD_TIMER;
 }
 static void test_thumb(void) {
+    struct active_hold_tap tuned={STATUS_UNDECIDED,&number_config,41,38,SPACE,1000,0,0,15};
+    assert(sosho_shift(tuned.pair_code)==5 && sosho_grace(tuned.pair_code)==5);
+    assert(thumb_event(&tuned,41,true,30) && tuned.work==1140);
+    assert(thumb_event(&tuned,41,false,90) && tuned.work==1095);
     assert(!number_layer(30,90,99) && number_layer(30,90,100));
     assert(!number_layer(60,150,134) && number_layer(60,150,135));
     assert(!number_layer(60,130,134) && number_layer(60,130,135));

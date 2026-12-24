@@ -39,7 +39,68 @@ static void test_clock(void) {
     puts("PASS save when quiet, rate limit, continuous typing deadline, retry");
 }
 
+static void test_migration(void) {
+    struct checkpoint old={0};
+    memcpy(old.header,"SL01",4);
+    old.header[4]=6;old.legacy=old.received=3;
+    put32(old.header+8,2);put32(old.header+12,177);
+    for (unsigned i=0;i<6;i++){
+        struct rule r={.kind=LAYER_TAP,.pos=i,.term=180,.partner=NO_KEY,.eligible=90,.seen=95,
+                       .retried=6,.erased=8,.weight=90,.evidence=6};
+        pack_row(old.pages[i/5]+44*(i%5),&r);
+    }
+    put32(old.header+32,checkpoint_crc(&old));
+    assert(good_checkpoint(&old));
+    struct learner m;restore_stats(&m,&old);
+    assert(m.count==6 && m.presses==177 && m.rules[5].retried==6 && !m.rules[5].eval.n);
+    old.legacy=1;assert(!good_checkpoint(&old));
+    puts("PASS SL01 aggregate migration, reject mixed-generation pages");
+}
+static void test_adapt(void) {
+    struct learner m={0},back;
+    struct rule *r=get_rule(&m,MOD_TAP,2,NO_KEY,200);
+    unsigned t=0;
+    for(int i=0;i<89;i++) observe_trial(&m,r,++t,60,999,false,false);
+    for(int i=0;i<5;i++){
+        observe_trial(&m,r,++t,196,999,false,false);
+        m.keys.undo=m.keys.last; r->erased++;
+        observe_trial(&m,r,++t,250,999,true,false);
+    }
+    assert(r->eval.n==99 && r->eval.repairs==5 && !r->eval.testing);
+    observe_trial(&m,r,++t,90,999,false,false);
+    assert(r->eval.testing && threshold(r,2)==195 && r->eval.before==100);
+    struct checkpoint s;
+    pack_stats(&s,&m,1);s.received=1;put32(s.header+32,checkpoint_crc(&s));
+    assert(good_checkpoint(&s));restore_stats(&back,&s);r=back.rules;
+    assert(r->eval.testing && r->eval.before_repairs==5 && threshold(r,2)==195);
+    for(int i=0;i<20;i++)evaluate(r,0,i<3,0);
+    assert(r->eval.reversions==1 && !r->eval.testing && r->eval.cooldown==100 && threshold(r,2)==200);
+    for(int i=0;i<100;i++)evaluate(r,0,false,0);
+    assert(!r->eval.n && !r->eval.cooldown);
+    r=m.rules;
+    for(int i=0;i<100;i++)evaluate(r,0,i<2,0);
+    assert(r->eval.result==1 && threshold(r,2)==195 && r->eval.after_repairs==2);
+    r->helps[3]=10;r->changed[3]=10;
+    for(int i=0;i<299;i++)evaluate(r,0,i<10,i<10?8:0);
+    assert(!r->eval.testing); evaluate(r,0,false,0);
+    assert(r->eval.testing && r->eval.before==300 && threshold(r,2)==200);
+    for(int i=0;i<300;i++)evaluate(r,0,i%30==29,0);
+    assert(r->eval.result==2 && threshold(r,2)==195);
+    assert(!valid_delta(10,0,COMBO) && !valid_delta(-20,0,MOD_TAP));
+    assert(!valid_delta(5,10,THUMBS) && !valid_delta(5,5,COMBO));
+    struct rule *c=get_rule(&m,COMBO,19,20,50);
+    c->helps[1]=5;c->changed[1]=5;
+    for(int i=0;i<100;i++)evaluate(c,0,i<5,i<5?2:0);
+    assert(c->eval.testing && threshold(c,2)==45 && !predict(c,2,47,0));
+    struct rule *h=get_rule(&m,THUMBS,38,41,135);
+    h->helps[6]=5;h->changed[6]=5;
+    for(int i=0;i<100;i++)evaluate(h,0,i<5,i<5?64:0);
+    assert(h->eval.testing && h->eval.grace==5 && !predict(h,2,112,100));
+    puts("PASS 100/5, 300/10, restore trial, early rollback, cooldown, keep, tie rollback, combo and grace");
+}
+
 int main(void) {
+    test_migration();test_adapt();
     test_clock();
     assert(pick_checkpoint(flash)==-1);
     struct learner m={0}, out={0};
