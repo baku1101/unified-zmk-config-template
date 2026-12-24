@@ -9,6 +9,10 @@ subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(test),
                 "-o", "shadow-test"], check=True)
 subprocess.run(["./shadow-test"], check=True)
 
+subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                str(test.with_name("test_store.c")), "-o", "store-test"], check=True)
+subprocess.run(["./store-test"], check=True)
+
 for side in ("R_trackball", "L_trackpad"):
     build = Path(f"build_{side}/zephyr")
     config = (build / ".config").read_text().splitlines()
@@ -94,10 +98,11 @@ for side in ("R_trackball", "L_trackpad"):
             print(side, item)
     image = Path(f"firmware/sosho_{side}.uf2").read_bytes()
     data = b"".join(image[i+32:i+288] for i in range(0, len(image), 512))
+    assert (b"sosholrn" in data) == side.startswith("R")
     assert (b"sosho__shadow\x00" in data) == side.startswith("R")
     if side.startswith("R"):
         symbols = (build / "zmk.elf").read_bytes()
-        for sym in ("sosho_position", "sosho_erase", "sosho_decision"):
+        for sym in ("sosho_position", "sosho_erase", "sosho_decision", "sosho_before_restart", "restore_learning", "save_worker"):
             assert sym.encode() + b"\x00" in symbols, sym
     assert image and len(image) % 512 == 0
     for index in range(len(image) // 512):

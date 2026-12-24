@@ -862,3 +862,26 @@ index f9033a41..2f2d2c59 100644
      if (enabled) {
          return start_scanning();
      } else {
+
+--- a/app/src/behaviors/behavior_reset.c
++++ b/app/src/behaviors/behavior_reset.c
+@@ -13,6 +13,9 @@
+ #include <drivers/behavior.h>
+ 
+ #include <zmk/behavior.h>
++#if defined(SOSHO_SHADOW)
++#include "sosho_watch.h"
++#endif
+ 
+ #if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE)
+ 
+@@ -35,6 +38,9 @@
+                                      struct zmk_behavior_binding_event event) {
+     const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
+     const struct behavior_reset_config *cfg = dev->config;
++#if defined(SOSHO_SHADOW)
++    sosho_before_restart();
++#endif
+ 
+ #if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE)
+     int ret = bootmode_set(cfg->boot_mode);

@@ -1,5 +1,8 @@
-// Only linked on the central half. All statistics are volatile.
+// Only linked on the central half. Persist aggregates through the ZMK settings backend.
 #include <zephyr/kernel.h>
+#include <zephyr/settings/settings.h>
+#include <zmk/events/activity_state_changed.h>
+#include "sosho_store.h"
 #include <zephyr/sys/byteorder.h>
 #include <zmk/keymap.h>
 #include <zmk/workqueue.h>
@@ -35,13 +38,70 @@ static void load_pairs(void) {
     }
 }
 
-static void drain(struct k_work *work) {
-    ARG_UNUSED(work);
+// Boot loads both banks into static storage in arbitrary settings order. The same
+// buffers become staging space after commit. Nothing from the input queue is saved.
+BUILD_ASSERT(PAGE_BYTES <= SETTINGS_MAX_VAL_LEN && HEADER_BYTES <= SETTINGS_MAX_VAL_LEN);
+static struct checkpoint banks[2];
+static int active_bank = -1;
+static uint32_t sequence, saved_presses, invalid_banks, save_error;
+static bool restored;
+static atomic_t ready;
+static uint32_t edits;
+static struct save_clock clock_state;
+K_MUTEX_DEFINE(save_lock);
+
+static void drain(struct k_work *work);
+static K_WORK_DEFINE(consume, drain);
+static void save_worker(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(auto_save, save_worker);
+
+static int load_entry(const char *name, size_t len, settings_read_cb read_cb, void *arg) {
+    if (atomic_get(&ready) || !name || strlen(name) != 2 ||
+        (name[0] != 'a' && name[0] != 'b')) return 0;
+    struct checkpoint *b = &banks[name[0] - 'a'];
+    if (name[1] == 'h') {
+        if (len != HEADER_BYTES || read_cb(arg, b->header, len) != HEADER_BYTES) {
+            memset(b->header, 0, HEADER_BYTES);
+            invalid_banks++;
+        }
+    } else if (name[1] >= '0' && name[1] < '0' + PAGES && len == PAGE_BYTES) {
+        unsigned page = name[1] - '0';
+        if (read_cb(arg, b->pages[page], len) == PAGE_BYTES) b->received |= 1U << page;
+    }
+    return 0; // A bad learning record must never stop unrelated settings loading.
+}
+
+static int restore_learning(void) {
+    if (atomic_get(&ready)) return 0;
     k_mutex_lock(&stats_lock, K_FOREVER);
-    // Read the saved combination definitions once, after settings_load, off the input path.
+    active_bank = pick_checkpoint(banks);
+    for (int i = 0; i < 2; ++i)
+        if (i != active_bank && (banks[i].header[0] || banks[i].received) && !good_checkpoint(&banks[i]))
+            invalid_banks++;
+    if (active_bank >= 0) {
+        restore_stats(&model, &banks[active_bank]);
+        sequence = get32(banks[active_bank].header + 8);
+        saved_presses = model.presses;
+        restored = true;
+    }
+    atomic_set(&ready, 1);
+    k_mutex_unlock(&stats_lock);
+    if (k_msgq_num_used_get(&samples))
+        k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), &consume);
+    return 0;
+}
+SETTINGS_STATIC_HANDLER_DEFINE(sosho_learning, "sosholrn", NULL, load_entry, restore_learning, NULL);
+
+static void schedule_checkpoint(void) {
+    int64_t delay = save_delay(&clock_state, k_uptime_get());
+    if (delay >= 0)
+        k_work_schedule_for_queue(zmk_workqueue_lowprio_work_q(), &auto_save, K_MSEC(delay));
+}
+
+static void process_samples(unsigned limit) {
     if (!initialized) { load_pairs(); initialized = true; }
     struct sample e;
-    for (unsigned n = 0; n < 32 && !k_msgq_get(&samples, &e, K_NO_WAIT); n++) {
+    while (limit-- && !k_msgq_get(&samples, &e, K_NO_WAIT)) {
         if (seen_drops != atomic_get(&drops)) {
             seen_drops = atomic_get(&drops);
             memset(&model.keys, 0, sizeof(model.keys));
@@ -49,11 +109,70 @@ static void drain(struct k_work *work) {
             break;
         }
         observe(&model, e);
+        if (e.kind != RAW_UP) {
+            edits++;
+            changed_at(&clock_state, k_uptime_get());
+        }
     }
+}
+
+static void drain(struct k_work *work) {
+    if (!atomic_get(&ready)) return;
+    k_mutex_lock(&stats_lock, K_FOREVER);
+    bool was_dirty = clock_state.dirty;
+    process_samples(32);
+    if (!was_dirty) schedule_checkpoint();
     k_mutex_unlock(&stats_lock);
     if (k_msgq_num_used_get(&samples)) k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), work);
 }
-static K_WORK_DEFINE(consume, drain);
+
+// Only the low-priority worker or an orderly shutdown enters this path. In
+// particular, neither an ordinary key event nor a viewer request writes flash.
+static void checkpoint_learning(bool shutdown) {
+    if (!atomic_get(&ready) || k_is_in_isr()) return;
+    k_mutex_lock(&save_lock, K_FOREVER);
+    k_mutex_lock(&stats_lock, K_FOREVER);
+    process_samples(k_msgq_num_used_get(&samples));
+    if (clock_state.dirty && (shutdown || save_delay(&clock_state, k_uptime_get()) == 0)) {
+        int target = active_bank == 0 ? 1 : 0;
+        uint32_t snapshot_edits = edits;
+        pack_stats(&banks[target], &model, sequence + 1);
+        k_mutex_unlock(&stats_lock);
+        int rc = write_checkpoint(&banks[target], target, settings_save_one);
+        k_mutex_lock(&stats_lock, K_FOREVER);
+        if (rc == 0) {
+            active_bank = target;
+            sequence++;
+            saved_presses = get32(banks[target].header + 12);
+            clock_state.dirty = edits != snapshot_edits;
+            clock_state.written = true;
+            clock_state.saved = k_uptime_get();
+            clock_state.retry = 0;
+            save_error = 0;
+        } else {
+            save_error = (uint32_t)(rc < 0 ? -rc : rc);
+            clock_state.retry = k_uptime_get() + SAVE_RETRY_MS;
+        }
+    }
+    schedule_checkpoint();
+    k_mutex_unlock(&stats_lock);
+    k_mutex_unlock(&save_lock);
+}
+
+static void save_worker(struct k_work *work) {
+    ARG_UNUSED(work);
+    checkpoint_learning(false);
+}
+
+void sosho_before_restart(void) { checkpoint_learning(true); }
+
+static int on_activity(const zmk_event_t *eh) {
+    const struct zmk_activity_state_changed *ev = as_zmk_activity_state_changed(eh);
+    if (ev && ev->state == ZMK_ACTIVITY_SLEEP) checkpoint_learning(true);
+    return ZMK_EV_EVENT_BUBBLE;
+}
+ZMK_LISTENER(sosho_save, on_activity);
+ZMK_SUBSCRIPTION(sosho_save, zmk_activity_state_changed);
 
 static void offer(struct sample e) {
     if (k_msgq_put(&samples, &e, K_NO_WAIT)) atomic_inc(&drops);
@@ -145,6 +264,8 @@ static bool read_shadow(const zmk_custom_CallRequest *req, pb_callback_t *res) {
         word(model.presses); word(model.intervals); word(model.overlaps);
         word(model.fast16); word(model.slow16); word(atomic_get(&drops));
         word(model.skipped); word(model.pairs); word(k_uptime_get_32() / 1000);
+        word(sequence); word(restored); word(saved_presses); word(clock_state.dirty);
+        word(save_error); word(invalid_banks);
         row_count = model.count;
         memcpy(frozen, model.rules, sizeof(frozen));
         k_mutex_unlock(&stats_lock);
