@@ -86,7 +86,29 @@
  	bt_gatt_foreach_attr(0x0001, 0xffff, update_ccc, &data);
 --- a/subsys/bluetooth/host/conn.c
 +++ b/subsys/bluetooth/host/conn.c
-@@ -1837,6 +1837,10 @@
+@@ -1740,6 +1740,11 @@
+ 	return BT_FEAT_LE_PER_INIT_FEAT_XCHG(bt_dev.le.features);
+ }
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++/* Let the PC initiate PHY updates. Only an explicit USB comparison can
++ * opt the next BT 1 connection back in. The split link stays automatic. */
++extern bool sosho_trial_phy(struct bt_conn *conn);
++#endif
+ static void perform_auto_initiated_procedures(struct bt_conn *conn, void *unused)
+ {
+ 	int err;
+@@ -1784,6 +1789,9 @@
+ 	}
+ 
+ 	if (IS_ENABLED(CONFIG_BT_AUTO_PHY_UPDATE) && BT_FEAT_LE_PHY_2M(bt_dev.le.features) &&
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	    (conn->role != BT_CONN_ROLE_PERIPHERAL || sosho_trial_phy(conn)) &&
++#endif
+ 	    !uses_symmetric_2mbit_phy(conn)) {
+ 		err = bt_le_set_phy(conn, 0U, BT_HCI_LE_PHY_PREFER_2M, BT_HCI_LE_PHY_PREFER_2M,
+ 				    BT_HCI_LE_PHY_CODED_ANY);
+@@ -1837,6 +1845,10 @@
  
  void bt_conn_connected(struct bt_conn *conn)
  {
@@ -361,3 +383,68 @@
  				   TICKER_NULL_PERIOD, TICKER_NULL_REMAINDER,
  				   TICKER_NULL_LAZY, TICKER_NULL_SLOT,
  				   ticker_stop_cb, adv,
+--- a/subsys/bluetooth/controller/ll_sw/ull_llcp.c
++++ b/subsys/bluetooth/controller/ll_sw/ull_llcp.c
+@@ -268,8 +268,21 @@
+  * ULL -> LLL Interface
+  */
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++/* One bit per control opcode. Never record packet contents. */
++extern volatile uint32_t sosho_control[CONFIG_BT_MAX_CONN][3];
++#endif
+ void llcp_tx_enqueue(struct ll_conn *conn, struct node_tx *tx)
+ {
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	if (conn->lll.role == BT_HCI_ROLE_PERIPHERAL) {
++		uint8_t op = ((struct pdu_data *)tx->pdu)->llctrl.opcode;
++
++		if (op < 32U) {
++			sosho_control[ll_conn_handle_get(conn)][0] |= BIT(op);
++		}
++	}
++#endif
+ 	ull_tx_q_enqueue_ctrl(&conn->tx_q, tx);
+ }
+ 
+@@ -552,6 +565,11 @@
+ {
+ 	switch (state) {
+ 	case ULL_CP_CONNECTED:
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++		for (unsigned int i = 0; i < 3; i++) {
++			sosho_control[ll_conn_handle_get(conn)][i] = 0;
++		}
++#endif
+ 		llcp_rr_connect(conn);
+ 		llcp_lr_connect(conn);
+ 		break;
+@@ -1908,6 +1926,11 @@
+ 
+ 	pdu_valid = pdu_is_valid(pdu);
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++	if (pdu_valid && conn->lll.role == BT_HCI_ROLE_PERIPHERAL && pdu->llctrl.opcode < 32U) {
++		sosho_control[ll_conn_handle_get(conn)][1] |= BIT(pdu->llctrl.opcode);
++	}
++#endif
+ 	if (!pdu_valid) {
+ 		struct proc_ctx *ctx;
+ 
+--- a/subsys/bluetooth/controller/ll_sw/ull_llcp_remote.c
++++ b/subsys/bluetooth/controller/ll_sw/ull_llcp_remote.c
+@@ -678,6 +678,14 @@
+ 
+ 				ctx_local = llcp_lr_peek(conn);
+ 
++#if defined(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) && defined(CONFIG_ZMK_STUDIO) && defined(CONFIG_ZMK_RUNTIME_COMBO)
++				if (periph && ctx_local) {
++					extern volatile uint32_t sosho_control[CONFIG_BT_MAX_CONN][3];
++
++					sosho_control[ll_conn_handle_get(conn)][2] =
++						((uint32_t)ctx_local->proc << 8) | ctx->proc;
++				}
++#endif
+ 				if (ctx_local->proc == ctx->proc ||
+ 				    (ctx_local->proc == PROC_CONN_UPDATE &&
+ 				     ctx->proc == PROC_CONN_PARAM_REQ)) {

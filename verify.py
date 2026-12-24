@@ -29,6 +29,16 @@ for side in ("R_trackball", "L_trackpad"):
                          "CONFIG_BT_FILTER_ACCEPT_LIST=y", "CONFIG_BT_CTLR_FILTER_ACCEPT_LIST=y"):
             assert expected in config, expected
         print("PASS controller privacy and accept list enabled")
+        for key in ("BT_AUTO_PHY_UPDATE", "BT_PHY_UPDATE", "BT_CTLR_PHY_2M",
+                    "ZMK_SPLIT_ROLE_CENTRAL", "ZMK_STUDIO", "ZMK_RUNTIME_COMBO"):
+            assert f"CONFIG_{key}=y" in config, key
+        assert "# CONFIG_BT_CTLR_ASSERT_OVERHEAD_START is not set" in config
+        for sym in (b"sosho_trial_phy", b"sosho_control", b"sosho_links_read"):
+            assert sym + b"\0" in symbols, sym
+        print("PASS late radio event skip, split auto PHY and PC control trace")
+        for line in config:
+            if line.startswith(("CONFIG_BT_CONN_PARAM_UPDATE_TIMEOUT=", "CONFIG_BT_GAP_AUTO_UPDATE_CONN_PARAMS=")):
+                print("DIAG", line)
         for expected in ("CONFIG_BT_SETTINGS=y", "CONFIG_SETTINGS_NVS=y",
                          "# CONFIG_BT_SETTINGS_CCC_LAZY_LOADING is not set",
                          "CONFIG_NVS_LOOKUP_CACHE=y", "CONFIG_NVS_LOOKUP_CACHE_SIZE=2048"):

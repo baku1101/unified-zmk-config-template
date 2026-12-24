@@ -1,5 +1,7 @@
 // Right half only. Flash access runs once after sampling, never from an input callback.
 #include <zephyr/init.h>
+#include <zephyr/bluetooth/hci.h>
+#include <zephyr/bluetooth/conn.h>
 #include <zephyr/kernel.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/crc.h>
@@ -38,6 +40,64 @@ static uint32_t save_status; // 0 observing, 1 saved, 2 save failed, 3 settings 
 static uint32_t previous;
 static bool from_off;
 static unsigned initial_profile;
+
+// No addresses or packet data. Keep three recent host links and the most
+// recent collision in RAM, even when the startup observation window ends.
+volatile uint32_t sosho_control[CONFIG_BT_MAX_CONN][3];
+struct host_link {
+    struct bt_conn *host;
+    uint32_t start, end, ready, tx, rx, collision;
+    uint16_t handle;
+    uint8_t slot, reason;
+};
+static struct host_link recent[4];
+static uint32_t link_count;
+static int64_t trial_until;
+
+// Optional, one use only. Never invoked by normal reads or boot.
+bool sosho_arm_comparison(void) {
+    if (!zmk_usb_is_powered() || zmk_ble_active_profile_index() != 0 ||
+        zmk_ble_profile_is_open(1)) return false;
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    trial_until = k_uptime_get() + 60000;
+    k_spin_unlock(&lock, key);
+    return true;
+}
+bool sosho_trial_phy(struct bt_conn *conn) {
+    if (zmk_ble_active_profile_index() != 1 || !zmk_usb_is_powered() ||
+        zmk_ble_profile_index(bt_conn_get_dst(conn)) != 1) return false;
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    bool allow = k_uptime_get() < trial_until;
+    trial_until = 0;
+    k_spin_unlock(&lock, key);
+    return allow;
+}
+static void read_control(struct host_link *r) {
+    if (!r->host || r->handle >= CONFIG_BT_MAX_CONN) return;
+    r->tx = sosho_control[r->handle][0];
+    r->rx = sosho_control[r->handle][1];
+    r->collision = sosho_control[r->handle][2];
+}
+uint32_t sosho_links_read(uint32_t *out) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    uint32_t seq = state.r.sequence;
+    *out++ = k_uptime_get_32();
+    *out++ = link_count;
+    *out++ = zmk_ble_active_profile_index();
+    BUILD_ASSERT(LINK_WORDS == 3 + 6 * ARRAY_SIZE(recent));
+    for (unsigned i = 0; i < ARRAY_SIZE(recent); i++) {
+        struct host_link r = recent[i];
+        read_control(&r);
+        *out++ = r.start;
+        *out++ = r.end;
+        *out++ = r.ready;
+        *out++ = r.slot | ((uint32_t)r.reason << 8) | (r.collision << 16);
+        *out++ = r.tx;
+        *out++ = r.rx;
+    }
+    k_spin_unlock(&lock, key);
+    return seq;
+}
 
 // OFF is sticky until acknowledged. Consume just that bit, before other
 // reset-reason readers run. Neither bootloader GPREGRET register is used.
@@ -150,18 +210,38 @@ void sosho_boot_mark(enum boot_event event) {
     k_spin_unlock(&lock, key);
 }
 void sosho_boot_link(struct bt_conn *conn) {
+    uint16_t handle;
+    if (bt_hci_get_conn_handle(conn, &handle)) handle = UINT16_MAX;
+    uint8_t slot = zmk_ble_active_profile_index();
     k_spinlock_key_t key = k_spin_lock(&lock);
-    if (!state.complete) boot_link(&state, conn, k_uptime_get_32());
+    uint32_t now = k_uptime_get_32();
+    if (!state.complete) boot_link(&state, conn, now);
+    recent[2] = recent[1];
+    recent[1] = recent[0];
+    recent[0] = (struct host_link){.host=conn, .handle=handle, .slot=slot, .start=now};
+    link_count++;
     k_spin_unlock(&lock, key);
 }
 void sosho_boot_disconnect(struct bt_conn *conn, uint8_t reason) {
     k_spinlock_key_t key = k_spin_lock(&lock);
+    for (unsigned i = 0; i < 3; i++) {
+        struct host_link *r = &recent[i];
+        if (r->host != conn) continue;
+        read_control(r);
+        r->host = NULL;
+        r->end = k_uptime_get_32();
+        r->reason = reason;
+        if (reason == 0x23 || reason == 0x2a) recent[3] = *r;
+        break;
+    }
     if (!state.complete) boot_lost(&state, conn, reason);
     k_spin_unlock(&lock, key);
 }
 void sosho_boot_host(struct bt_conn *conn, enum boot_event event) {
-    if (atomic_get(&finished)) return;
+    if (event != HID_READY && atomic_get(&finished)) return;
     k_spinlock_key_t key = k_spin_lock(&lock);
+    if (event == HID_READY && recent[0].host == conn && !recent[0].ready)
+        recent[0].ready = k_uptime_get_32();
     if (!state.complete) boot_host_event(&state, conn, event, k_uptime_get_32());
     k_spin_unlock(&lock, key);
 }

@@ -70,6 +70,10 @@ static inline bool boot_finished(const struct boot_state *s, uint32_t now) {
 }
 
 struct bt_conn;
+bool sosho_trial_phy(struct bt_conn *conn);
+bool sosho_arm_comparison(void);
+#define LINK_WORDS 27
+uint32_t sosho_links_read(uint32_t *out);
 void sosho_boot_mark(enum boot_event event);
 void sosho_boot_link(struct bt_conn *conn);
 void sosho_boot_disconnect(struct bt_conn *conn, uint8_t reason);
